@@ -64,6 +64,48 @@ encoders and the upper bound of model requests without a key, the network, or
 a Rust build. Without `OPENAI_API_KEY`, the reporting command exits with setup
 instructions; the verification command remains fully offline.
 
+### Paired local pilot
+
+Run the pilot from the repository root with Node 26, the built codec and a
+local chat-completions server. For the recorded Qwen3 trial we used one slot,
+a 4096-token context, GPU offload and the model alias below. Keep the local
+server on loopback. The last argument must be a new file.
+
+```sh
+pnpm --filter @reddb-io/toon build
+pnpm benchmark:accuracy:verify
+node benchmarks/accuracy/local-pilot.mjs 8080 qwen3-1.7b-q8 observations.jsonl
+node benchmarks/accuracy/summarize-pilot.mjs observations.jsonl
+```
+
+Use a model server that returns token counts and honors the chat template,
+seed, temperature and prompt-cache options in the runner. The local pilot
+sends only synthetic questions and never dispatches actions. It alternates
+JSON and canonical TOON on the same cases, keeps the format name out of
+reading prompts and asks for a specific output format in generation tasks.
+The ordered history is a projection of interleaved TOONL events. The two
+argument tasks request JSON in both conditions.
+
+The first pass makes 46 calls. Only failed answers get a second attempt,
+with the same data, a generic instruction to recheck and no answer key.
+Each line retains the raw output, usage, elapsed time and prompt hash.
+The summary checks the full schedule, regenerates scores and rejects
+incomplete runs. Keep the code revision and server configuration with
+the log. Do not combine different models into one sample.
+
+The reading summary excludes the three intentionally damaged documents
+and both generation tasks. Broken documents are separate because row
+counts can be verified in TOON even when the equivalent JSON is still
+well-formed. Report question counts and paired wins along with the exact
+two-sided sign test. A small pilot cannot establish equivalence.
+
+Latency is the nearest-rank p95 of the sum of request durations per task,
+including a retry where needed. Input and output usage include failed
+requests. To estimate spend, append the input and output prices **per
+million tokens**, in the same currency, to the summary command. Without
+rates, cost stays null. Price per correct answer divides the entire arm's
+spend by its final correct count and stays null if none succeeded.
+
 ## Token efficiency
 
 Run:
