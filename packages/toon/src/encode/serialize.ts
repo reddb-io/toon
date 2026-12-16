@@ -32,7 +32,7 @@ interface ResolvedOptions {
   objectArrayColumns: boolean
 }
 
-/** Encodes normalized JSON using the canonical v4.1 forms. */
+/** Encodes normalized JSON using the canonical v4.4 forms. */
 export function encode(input: unknown, options: EncodeOptions = {}): string {
   return Array.from(encodeLines(input, options)).join('\n')
 }

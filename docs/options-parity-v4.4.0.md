@@ -1,13 +1,12 @@
-# Encode/decode options parity at upstream v4.1.1
+# Encode/decode options parity at upstream v4.4.0
 
 This audit compares the released upstream JavaScript package and CLI with
 `@reddb-io/toon`, the `reddb-io-toon` Rust crate, and their dedicated `toon`
 binaries. `tq` remains a separate jq-compatible query interface and appears
 below only where it consumes the same codec options. The immutable
 implementation pin is `toon-format/toon` revision
-`a9e6d97eca931379824f3b6a1ba8fbfbda7d3c53`; the accompanying specification pin
-is `toon-format/spec` revision
-`62f16b369408180f1faf1cba7da1b46d1f336f12`.
+`92d7fc6d8af920afc99d1b6533cfc976c472fe7d`, with specification revision
+`d09c3d33e37389345a74bd96981eb96dd9be6c5e`.
 
 ## Scope and method
 
@@ -22,7 +21,7 @@ and the positional input are not encode/decode options.
 Evidence is source-level where an API shape differs by language and executable
 where the repositories share a behavior contract. In particular, the pinned
 upstream resolver is in
-[`packages/toon/src/index.ts`](../vendor/toon/packages/toon/src/index.ts#L201-L219),
+[`packages/toon/src/index.ts`](../vendor/toon/packages/toon/src/index.ts),
 the local TypeScript resolvers are in
 [`encode/serialize.ts`](../packages/toon/src/encode/serialize.ts#L10-L58) and
 [`decode/stream.ts`](../packages/toon/src/decode/stream.ts#L21-L36), the Rust
@@ -53,7 +52,7 @@ Classifications mean:
 | `encode.replacer` | Optional `(key, value, path)` transform after normalization; `undefined` omits descendants, compacts arrays, and cannot omit the root. | Same callback order, path shape, normalization order, omission behavior, and root rule. | `encode_with_replacer` exposes the same behavior separately because a borrowed closure does not fit the copyable options struct. | Not applicable: the pinned upstream CLI does not expose a replacer either. | **identical** — local TypeScript tests mirror upstream replacer cases; Rust uses an idiomatic function boundary without changing semantics. |
 | `decode.indentSize` | Optional number, default `2`, defining spaces per level. | Same default. Require a positive integer before consuming lines, including empty documents. | `DecodeOptions.indent` defaults to `2`. Zero fails before the first read or event. | `--indent` must be positive when reading TOON. | **fixed-here** — applies in both strict and tolerant modes. |
 | `decode.indent` | Deprecated alias for `indentSize`, which takes precedence. | Same precedence and positive integer validation. | `indent` is the native field. | `--indent` is the sole spelling. | **fixed-here** — the same validation applies to both option names. |
-| `decode.strict` | Defaults to `true`. The 4.1.1 reader can discard a keyed row without a separator when set to `false`. | Same default. Both modes validate tabular row widths and keyed separators. | The event and tree decoders apply the same rules. | `--strict` and `--no-strict` map directly to Rust. | **fixed-here** — uses the 4.4 row rules described below. |
+| `decode.strict` | Defaults to `true`. Tolerant mode still checks keyed separators and row widths. | Same default. Both modes validate tabular row widths and keyed separators. | The event and tree decoders apply the same rules. | `--strict` and `--no-strict` map directly to Rust. | **fixed-here** — uses the 4.4 row rules described below. |
 
 The Rust replacer is public as
 [`encode_with_replacer`](../crates/toon/src/lib_parts/encode.rs#L78-L84).
@@ -90,7 +89,7 @@ vendored compatibility ratchet is under
 [`scripts/upstream-cli-suite`](../scripts/upstream-cli-suite/skip-ledger.json). The upstream
 `--stats` calculation is visible in
 [`conversion.ts`](../vendor/toon/packages/cli/src/conversion.ts#L29-L58), while
-the pinned CLI uses a separate UTF-8 reader. RedDB follows the later
+the CLI reads UTF-8 input. The pin includes the
 [duplicate-key fix](https://github.com/toon-format/toon/pull/353) and
 [4.4 recovery rules](https://github.com/toon-format/spec/blob/v4.4.0/SPEC.md#144-non-strict-recoveries)
 for these two cases. The last value keeps the first key's position in
@@ -112,30 +111,22 @@ the header grammar. Both modes reject malformed headers. To preserve the
 old literal key in `foo[2]extra: a,b`, write `"foo[2]extra": a,b`. Confirm
 the intended meaning before converting an old file.
 
-Use one delimiter throughout a header, including nested groups. The reader
+Use one delimiter throughout a header, including nested groups. The RedDB profile
 still accepts the older RedDB spelling `items[1|]{id,tags[;]}:` for extended
 columns. Quoted punctuation and delimiters inside a list marker are data.
 
-While the submodules remain at 4.1.1, the conformance, `tq` and upstream
-package runners use [seven versioned expectations](../tests/corpus/spec-transitions.json).
-One keyed row and six malformed headers now require an error. Two cases
-also have identical inputs and options in the 4.4 fixtures. The remaining
-five use the 4.1.1 inputs with the rejection verified against the 4.4.0
-reference decoder. The runners verify each pinned case and preserve its
-input and options. Set `TOON_SPEC_BASELINE=4.1.1` to replay the original
-assertions. Remove the transitions and loaders when both pins move to 4.4.
+The TypeScript, Rust and `tq` suites consume the 4.4.0 fixtures directly.
+Seven documents previously accepted in tolerant mode under 4.1.1 now fail.
+See the [migration guide](migration-v4.md#upgrading-from-411-to-440) before
+moving archived inputs.
 
 ### Literal tokens and the differential test
 
 The 4.4 decoder treats quotes inside a bare token as literal content. They
 protect delimiters until the next unescaped quote or the line boundary.
 Removing the opening quote of a quoted key can therefore produce a valid
-scalar. The differential test compares mutated inputs with the exact
-`@toon-format/toon@4.4.0` development dependency. The vendored 4.1.1
-encoder and its own round-trip decoder remain paired. Set
-`TOON_SPEC_BASELINE=4.1.1` to reproduce the old mutation comparison.
-Once both submodules move to 4.4, use the vendored decoder for mutations
-again and remove the temporary development dependency.
+scalar. Encoding, decoding and the mutation comparison use the same vendored
+4.4.0 implementation. No expected result is rewritten at load time.
 
 ### Nested scope depth
 
@@ -160,19 +151,19 @@ uses a JavaScript number. Compare decoded values for such inputs.
 ## Names investigated but absent at the pin
 
 The issue brief named several historical or structural candidates to prevent
-an assumption-driven inventory. None adds an option row at v4.1.1:
+an assumption-driven inventory. None adds an option row at v4.4.0:
 
 - **Length markers** are derived from the input and always emitted in array
   headers. Neither pinned options interface nor the CLI offers a toggle.
-- **`keyFolding` and `flattenDepth`** are absent from upstream v4.1.1. Canonical
+- **`keyFolding` and `flattenDepth`** are absent from upstream v4.4.0. Canonical
   encoders always preserve nesting; local canonical encoders do the same.
-- **`expandPaths`** is absent from upstream v4.1.1. Canonical decoders preserve
+- **`expandPaths`** is absent from upstream v4.4.0. Canonical decoders preserve
   dotted keys literally, and that is now the only behavior: the local
   compatibility-only option went with the pre-v4 engine, as documented in the
   [v4.1 migration guide](migration-v4.md#1-path-expansion-removed-from-the-spec).
 
-Conversely, local `maxDepth`, `reviver`, wire-extension flags, and TOONL flags
-are not upstream v4.1.1 options and therefore are outside this parity
+Conversely, local `profile`, `maxDepth`, `reviver`, wire-extension flags, and TOONL flags
+are not upstream v4.4.0 options and therefore are outside this parity
 denominator. Their authority and status are recorded in the
 [official baseline](toon-official-spec.md) and
 [RedDB extension specification](toon-reddb-spec.md).
@@ -180,7 +171,12 @@ denominator. Their authority and status are recorded in the
 ## Results and follow-ups
 
 Of the 15 pinned entries, 3 are identical, 12 are fixed-here, and 0 are ledgered divergences.
-No actionable gap remains open.
+One intentional difference remains for invalid indentation. The 4.4.0
+resolver passes zero through. RedDB rejects it before reading or writing.
+[The regression test](../packages/toon/test/differential-fuzz.test.mjs)
+documents both outcomes. Remove the zero-width baseline assertion when the
+next release includes [#372](https://github.com/toon-format/toon/pull/372)
+and both implementations reject zero. Keep the positive-integer checks.
 
 Issue [#308](https://github.com/reddb-io/toon/issues/308) originally tracked
 indentation against the 4.1.1 pin. The current behavior incorporates the

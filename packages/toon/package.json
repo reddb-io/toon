@@ -1,7 +1,7 @@
 {
   "name": "@reddb-io/toon",
   "version": "0.31.0",
-  "description": "TOON v4.1 encoder and decoder, plus TOONL v0.2 append-only streaming. Dependency-free ESM, conformant against the official spec corpus.",
+  "description": "TOON v4.4 encoder and decoder, plus TOONL v0.2 append-only streaming. Dependency-free ESM, conformant against the official spec corpus.",
   "type": "module",
   "sideEffects": [
     "./bin/*",
@@ -58,7 +58,6 @@
     "url": "https://github.com/reddb-io/tq/issues"
   },
   "devDependencies": {
-    "@toon-format/toon": "4.4.0",
     "@types/node": "22.10.2",
     "c8": "10.1.3",
     "typescript": "5.9.2"

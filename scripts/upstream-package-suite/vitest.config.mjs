@@ -34,6 +34,14 @@ function skipLedgerCases() {
     enforce: 'pre',
     transform(code, id) {
       const test = relative(upstreamTestRoot, id.split('?')[0]).replaceAll('\\', '/')
+      // Vitest 3 does not provide import.meta.resolve in its SSR runner.
+      // Resolve the fixture location only. Keep the upstream loader and assertions.
+      if (test === 'utils.ts') {
+        return code.replace(
+          "import.meta.resolve('@toon-format/spec/package.json')",
+          JSON.stringify(new URL('../../vendor/toon-spec/package.json', import.meta.url).href),
+        )
+      }
       const skips = ledger.entries.filter((entry) => entry.test === test && entry.case)
       let transformed = code
 
@@ -49,24 +57,12 @@ function skipLedgerCases() {
   }
 }
 
-// Keep the upstream assertions and load the same versioned cases as both
-// conformance runners. Only the decode suite imports this adapter.
-const specTransitions = {
-  name: 'toon-spec-transitions',
-  enforce: 'pre',
-  resolveId(source, importer) {
-    if (source === './utils' && importer && relative(upstreamTestRoot, importer) === 'decode.test.ts') {
-      return fileURLToPath(new URL('./fixtures.mjs', import.meta.url))
-    }
-  },
-}
-
 export default defineConfig({
-  plugins: [skipLedgerCases(), specTransitions],
+  plugins: [skipLedgerCases()],
   resolve: {
     alias: [
       { find: /^\.\.\/src\/index(?:\.ts)?$/, replacement: localEntry },
-      { find: /^\.\.\/src\/decode\/event-builder(?:\.ts)?$/, replacement: localEntry },
+      { find: /^\.\.\/src\/decode\/event-builder(?:\.ts)?$/, replacement: fileURLToPath(new URL('./event-builder.mjs', import.meta.url)) },
     ],
   },
   test: {

@@ -1,10 +1,10 @@
-/// Decoder configuration for the TOON v4.1 codec.
+/// Decoder configuration for the TOON v4.4 codec.
 pub type DecodeOptions = DecodeStreamOptions;
 
-/// Positioned error returned by the TOON v4.1 decoder.
+/// Positioned error returned by the TOON v4.4 decoder.
 pub type DecodeError = ParseError;
 
-/// Decodes a complete TOON v4.1 value from a string.
+/// Decodes a complete TOON v4.4 value from a string.
 ///
 /// ```
 /// use reddb_io_toon::decode;
@@ -17,7 +17,7 @@ pub fn decode(input: &str) -> Result<Value, DecodeError> {
     decode_with_options(input, &DecodeOptions::default())
 }
 
-/// Decodes a complete TOON v4.1 value from a string with explicit options.
+/// Decodes a complete TOON v4.4 value from a string with explicit options.
 pub fn decode_with_options(
     input: &str,
     options: &DecodeOptions,
@@ -46,7 +46,7 @@ pub fn decode_with_options(
     Ok(value)
 }
 
-/// Decodes a complete TOON v4.1 value from buffered input.
+/// Decodes a complete TOON v4.4 value from buffered input.
 ///
 /// ```
 /// use reddb_io_toon::decode_reader;
@@ -60,7 +60,7 @@ pub fn decode_reader<R: BufRead>(reader: R) -> Result<Value, DecodeError> {
     decode_reader_with_options(reader, &DecodeOptions::default())
 }
 
-/// Decodes a complete TOON v4.1 value from buffered input with explicit options.
+/// Decodes a complete TOON v4.4 value from buffered input with explicit options.
 pub fn decode_reader_with_options<R: BufRead>(
     reader: R,
     options: &DecodeOptions,
@@ -83,7 +83,7 @@ pub fn decode_reader_with_options<R: BufRead>(
     decode_with_options(&input, options)
 }
 
-/// Returns a lazy iterator over positioned TOON v4.1 events.
+/// Returns a lazy iterator over positioned TOON v4.4 events.
 ///
 /// ```
 /// use reddb_io_toon::decode_iter;
@@ -96,12 +96,12 @@ pub fn decode_iter(input: &str) -> EventDecoder {
     decode_iter_with_options(input, &DecodeOptions::default())
 }
 
-/// Returns a lazy iterator over positioned TOON v4.1 events with explicit options.
+/// Returns a lazy iterator over positioned TOON v4.4 events with explicit options.
 pub fn decode_iter_with_options(input: &str, options: &DecodeOptions) -> EventDecoder {
     decode_event_stream(input, options)
 }
 
-/// Encodes a value as canonical TOON v4.1.
+/// Encodes a value as canonical TOON v4.4.
 ///
 /// ```
 /// use reddb_io_toon::{encode, Value};

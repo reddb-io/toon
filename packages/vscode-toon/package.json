@@ -1,7 +1,7 @@
 {
   "name": "reddb-toon",
   "displayName": "RedDB Toon",
-  "description": "Syntax highlighting, strict-decode diagnostics, formatting and JSON↔TOON conversion for official TOON v4.1, TOONL streams, and the reddb-io userland wire extensions.",
+  "description": "Syntax highlighting, strict-decode diagnostics, formatting and JSON↔TOON conversion for official TOON v4.4, TOONL streams, and the reddb-io userland wire extensions.",
   "version": "0.31.0",
   "private": true,
   "publisher": "reddb-io",
@@ -109,6 +109,12 @@
           "default": true,
           "description": "Strict-decode .toon and .toonl files and report the first error as a diagnostic."
         },
+        "reddbToon.profile": {
+          "type": "string",
+          "enum": ["reddb", "canonical"],
+          "default": "reddb",
+          "description": "TOON profile for diagnostics, formatting and conversion. TOONL uses its own record grammar."
+        },
         "reddbToon.delimiter": {
           "type": "string",
           "enum": [
@@ -130,5 +136,9 @@
   },
   "bugs": {
     "url": "https://github.com/reddb-io/tq/issues"
+  },
+  "devDependencies": {
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.3.2"
   }
 }

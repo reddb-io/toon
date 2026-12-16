@@ -7,9 +7,6 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[path = "../spec_transitions.rs"]
-mod spec_transitions;
-
 /// Fixtures come from the `toon-format/spec` submodule, so the corpus tracks
 /// upstream instead of drifting from a vendored copy.
 const FIXTURE_ROOT: &str = "../../vendor/toon-spec/tests/fixtures";
@@ -40,10 +37,7 @@ fn official_toon_spec_fixtures_do_not_regress() {
     paths.sort();
 
     for fixture_path in paths {
-        let mut fixture = read_fixture(&fixture_path);
-        if fixture_path.starts_with(&fixture_root) {
-            spec_transitions::apply(&fixture_path, &mut fixture);
-        }
+        let fixture = read_fixture(&fixture_path);
         let category = fixture
             .get("category")
             .and_then(Json::as_str)

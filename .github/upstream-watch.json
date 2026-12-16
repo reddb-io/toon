@@ -1,19 +1,19 @@
 {
   "schemaVersion": 1,
-  "auditedAt": "2026-09-23",
+  "auditedAt": "2026-12-16",
   "repositories": {
     "toon-format/spec": {
       "branch": "main",
       "release": {
-        "tag": "v4.1.1",
-        "revision": "62f16b369408180f1faf1cba7da1b46d1f336f12",
+        "tag": "v4.4.0",
+        "revision": "d09c3d33e37389345a74bd96981eb96dd9be6c5e",
         "prerelease": false
       },
       "head": {
-        "revision": "d6db4b04303bdea132351ce45aed612311c850b2"
+        "revision": "2a4e00291ff7e99d0343d7ba54a977f8c83bf227"
       },
       "evidence": {
-        "revision": "62f16b369408180f1faf1cba7da1b46d1f336f12",
+        "revision": "d09c3d33e37389345a74bd96981eb96dd9be6c5e",
         "paths": [
           "vendor/toon-spec/tests/fixtures",
           "tests/runners/rust/tq/corpus.rs",
@@ -24,15 +24,15 @@
     "toon-format/toon": {
       "branch": "main",
       "release": {
-        "tag": "v4.1.1",
-        "revision": "a9e6d97eca931379824f3b6a1ba8fbfbda7d3c53",
+        "tag": "v4.4.0",
+        "revision": "92d7fc6d8af920afc99d1b6533cfc976c472fe7d",
         "prerelease": false
       },
       "head": {
-        "revision": "f151a5d830d001bc244395b891183cba37e0d935"
+        "revision": "5155d5b348a3617ee53cffde7fa058b7157e3a16"
       },
       "evidence": {
-        "revision": "a9e6d97eca931379824f3b6a1ba8fbfbda7d3c53",
+        "revision": "92d7fc6d8af920afc99d1b6533cfc976c472fe7d",
         "paths": [
           "vendor/toon",
           "packages/toon/test/conformance.test.mjs",
@@ -47,11 +47,11 @@
       "number": 48,
       "kind": "issue",
       "title": "[RFC] v4.0: Mixed columnar arrays and omission controls",
-      "lastAuditedRevision": "2026-07-15T09:50:27Z",
+      "lastAuditedRevision": "2026-11-06T18:02:22Z",
       "lastAuditedState": {
-        "status": "open"
+        "status": "closed"
       },
-      "disposition": "Review only; do not ingest before released specification text",
+      "disposition": "Closed. RedDB array columns still require an explicit contract.",
       "localImpact": "Reconcile object-array columns and omission extensions with the local v4 surface"
     },
     "toon-format/spec#47": {
@@ -61,11 +61,11 @@
       "title": "[RFC v4.0] Mixed columnar arrays and omission controls",
       "lastAuditedRevision": "b5ce4c6619665fb23e38f5ae123bb34277d78172",
       "lastAuditedState": {
-        "status": "open",
+        "status": "closed",
         "draft": true,
         "conflict": true
       },
-      "disposition": "Track as draft evidence only; never treat as released syntax",
+      "disposition": "Closed without merge. Keep the mixed-column proposal as design history.",
       "localImpact": "Compare any resolved semantics with local array-column proposals and fixtures"
     },
     "toon-format/toon#294": {
@@ -75,11 +75,11 @@
       "title": "feat: add reviver option for decode",
       "lastAuditedRevision": "b3e4f61609ee7d676c0066440964a9f01ab767b7",
       "lastAuditedState": {
-        "status": "open",
+        "status": "closed",
         "draft": false,
         "conflict": false
       },
-      "disposition": "Experimental TypeScript implementation audited at the pinned PR head; re-audit before adopting any merged or released successor",
+      "disposition": "Closed without merge. The TypeScript reviver remains a RedDB opt-in.",
       "localImpact": "Compare PR #294 head, merge state, and the next toon-format/toon release against the experimental reviver semantics and fixtures"
     },
     "toon-format/toon#330": {
@@ -87,13 +87,13 @@
       "number": 330,
       "kind": "pull_request",
       "title": "feat(benchmarks): add reproducible generation benchmark",
-      "lastAuditedRevision": "4b7f9c9e8cadb6152c00e43c21ddf5738125197a",
+      "lastAuditedRevision": "9449bd5bfcfbb7a5ee6984a041cff586fa77bb40",
       "lastAuditedState": {
-        "status": "open",
+        "status": "closed",
         "draft": false,
         "conflict": false
       },
-      "disposition": "Methodology adopted locally in 0.30.0 (JSON-mode baseline, run provenance); re-compare after merge, no implementation import",
+      "disposition": "Closed without merge. Keep benchmark provenance and the JSON-mode baseline.",
       "localImpact": "Check whether local token and runtime benchmark reports need methodology updates"
     },
     "toon-format/toon#339": {
@@ -101,35 +101,35 @@
       "number": 339,
       "kind": "issue",
       "title": "Root string starting with U+FEFF is emitted unquoted and loses its first character on decode",
-      "lastAuditedRevision": "2026-09-15T06:57:37Z",
+      "lastAuditedRevision": "2026-10-02T05:43:36Z",
       "lastAuditedState": {
-        "status": "open"
+        "status": "closed"
       },
-      "disposition": "Fixed locally in 0.30.0 by quoting a BOM-led root string in both encoders",
-      "localImpact": "Compare the upstream fix (root-only quoting vs a §7.2 rule) with the local root-only behaviour and the json-limits corpus cases"
+      "disposition": "Closed by upstream. Retain the BOM-led root string regressions.",
+      "localImpact": "Check root-only quoting on each new release."
     },
     "toon-format/toon#335": {
       "repository": "toon-format/toon",
       "number": 335,
       "kind": "pull_request",
       "title": "fix(encode): normalize sparse array holes to null",
-      "lastAuditedRevision": "c89f0781f703bc5b41e34b437e97d8ef0ce4d144",
+      "lastAuditedRevision": "11cca75842bbebe629960e2082c96b9acb0d4776",
       "lastAuditedState": {
-        "status": "open",
+        "status": "merged",
         "draft": false,
-        "conflict": false
+        "conflict": true
       },
-      "disposition": "Fixed locally in 0.30.0 with the same null mapping; no import",
-      "localImpact": "Confirm the merged upstream mapping still matches the TypeScript normalization and its property tests"
+      "disposition": "Released in v4.4.0. Retain the sparse-array normalization regression tests.",
+      "localImpact": "Both encoders map holes to null."
     },
     "toon-format/spec#58": {
       "repository": "toon-format/spec",
       "number": 58,
       "kind": "issue",
       "title": "v4.0 port coordination",
-      "lastAuditedRevision": "2026-07-26T13:09:12Z",
+      "lastAuditedRevision": "2026-10-01T19:05:48Z",
       "lastAuditedState": {
-        "status": "open"
+        "status": "closed"
       },
       "disposition": "Ecosystem status only; watch for port-facing clarifications of v4.x",
       "localImpact": "Re-check conformance fixtures and docs if the coordination issue records spec clarifications"

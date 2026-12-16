@@ -511,26 +511,21 @@ jobs:
 
           ---
 
-          ## TOON v4.1 checkpoint
+          ## TOON v4.4 checkpoint
 
-          This release closes the repository's v4.1 frontier at the official TOON v4.1.1
-          checkpoint: `toon-format/spec` revision `62f16b3` and reference implementation
-          revision `a9e6d97`. The TypeScript package, Rust crate, `tq`, and editor grammar
-          share that baseline and are validated against the vendored official corpus.
+          Official TOON v4.4.0 is pinned at \`toon-format/spec\` revision \`d09c3d3\`
+          and \`toon-format/toon\` revision \`92d7fc6\`.
 
           ## API cutovers
 
-          - TypeScript callers should use `decode`, `decodeFromLines`, `decodeStream`,
-            `encode`, and `encodeLines`. `parse` and `serialize` are deprecated aliases
-            for the canonical codec; old path-expanding behavior lives at
-            `@reddb-io/toon/legacy`.
-          - Rust callers should use the suffix-free `decode*` and `encode*` functions and
-            canonical model methods. Compatibility entry points are explicitly named
-            `legacy`.
+          Use \`profile: 'canonical'\` in TypeScript or \`ToonProfile::Canonical\` in Rust
+          for standard TOON. The default preserves historical RedDB data.
+          Existing Rust struct literals may require \`..Default::default()\`.
+          Both \`toon\` binaries and \`tq\` accept \`--profile canonical|reddb\`.
 
           ## Extension policy
 
-          Nested field groups and keyed tabular form are official v4.1 and are selected
+          Nested field groups and keyed tabular form are official v4.4 and are selected
           automatically. TOONL, primitive-array columns, object-array columns, cyclic
           discriminated arrays, depth guards, and truncation reports remain RedDB userland
           features. Wire extensions are opt-in on encode and preserve a lossless canonical
@@ -545,12 +540,11 @@ jobs:
 
           ## Experimental upstream frontiers
 
-          The TypeScript `decode` reviver remains an experimental opt-in audited from
-          https://github.com/toon-format/toon/pull/294; it is not part of the v4.1
-          contract. Mixed-columnar work in https://github.com/toon-format/spec/pull/47
-          and https://github.com/toon-format/spec/issues/48 remains draft evidence and
-          is not released syntax. The release-time upstream-drift report is attached to
-          this workflow run.
+          The TypeScript \`decode\` reviver remains an experimental opt-in audited from
+          https://github.com/toon-format/toon/pull/294 and is outside the v4.4
+          contract. The mixed-column proposals in https://github.com/toon-format/spec/pull/47
+          and https://github.com/toon-format/spec/issues/48 are closed.
+          Full CI and upstream drift checks are available through manual dispatch.
 
           ## Installation
 
@@ -981,10 +975,10 @@ jobs:
           [[ "$OPEN_CHILDREN" == "0" ]] || { echo "Spec has ${OPEN_CHILDREN} open child issues"; exit 1; }
 
           cat > release-evidence.md <<MARKDOWN
-          v4.1 frontier closure is verified for **${TAG}** at commit \`${RELEASE_SHA}\`.
+          v4.4 checkpoint is verified for **${TAG}** at commit \`${RELEASE_SHA}\`.
 
-          - Exact-commit CI and the complete declared gate: https://github.com/${REPO}/commit/${RELEASE_SHA}/checks
-          - Release workflow and captured upstream-drift artifact: https://github.com/${REPO}/actions/runs/${GITHUB_RUN_ID}
+          - Checks recorded for this commit: https://github.com/${REPO}/commit/${RELEASE_SHA}/checks
+          - Release workflow: https://github.com/${REPO}/actions/runs/${GITHUB_RUN_ID}
           - GitHub Release, binaries, VSIX, and checksums: https://github.com/${REPO}/releases/tag/${TAG}
           - npm: https://www.npmjs.com/package/@reddb-io/toon/v/${VERSION}
           - crates.io: https://crates.io/crates/reddb-io-toon/${VERSION} and https://crates.io/crates/reddb-io-tq/${VERSION}

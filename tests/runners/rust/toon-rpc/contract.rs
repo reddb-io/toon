@@ -18,9 +18,9 @@ use tokio::sync::mpsc;
 
 const SCHEMA_VERSION: &str = "toon-rpc-fixtures-v1";
 const PROTOCOL_VERSION: &str = "1.0";
-const CHECKPOINT_VERSION: &str = "4.1.1";
+const CHECKPOINT_VERSION: &str = "4.4.0";
 const CHECKPOINT_REPOSITORY: &str = "toon-format/spec";
-const CHECKPOINT_REVISION: &str = "62f16b369408180f1faf1cba7da1b46d1f336f12";
+const CHECKPOINT_REVISION: &str = "d09c3d33e37389345a74bd96981eb96dd9be6c5e";
 const CASE_COUNT: usize = 66;
 const SERVER_COUNT: usize = 43;
 const CLIENT_COUNT: usize = 23;

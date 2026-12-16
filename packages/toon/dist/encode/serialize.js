@@ -8,7 +8,7 @@ import { isRawString } from './raw-string.js';
 import { applyReplacer } from './replacer.js';
 import { keyedFields, tabularFields } from './shape.js';
 import { cyclicDiscriminatedArrayWire } from '../cyclic.js';
-/** Encodes normalized JSON using the canonical v4.1 forms. */
+/** Encodes normalized JSON using the canonical v4.4 forms. */
 export function encode(input, options = {}) {
     return Array.from(encodeLines(input, options)).join('\n');
 }

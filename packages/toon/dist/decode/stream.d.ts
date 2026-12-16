@@ -1,5 +1,5 @@
 /**
- * Event-based streaming decoder (ADR 0006), targeting TOON spec v4.1.
+ * Event-based streaming decoder (ADR 0006), targeting TOON spec v4.4.
  *
  * Consumes TOON lines (without newlines) and yields the six JSON-semantic
  * events, each carrying its 1-based source line. The parser requests lines on

@@ -21,7 +21,7 @@ const currentSurfaces = [
   'packages/vscode-toon/syntaxes/toonl.tmLanguage.json',
   'benchmarks/README.md',
   'docs/toon-official-spec.md',
-  'docs/options-parity-v4.1.1.md',
+  'docs/options-parity-v4.4.0.md',
   'docs/toon-reddb-spec.md',
   'docs/toonl-reddb-spec.md',
   'docs/proposals/README.md',
@@ -30,7 +30,7 @@ const currentSurfaces = [
   'docs/proposals/discriminated-heterogeneous-arrays.md',
 ]
 
-test('current user-facing surfaces describe the v4.1 baseline without retired claims', () => {
+test('current user-facing surfaces describe the v4.4 baseline without retired claims', () => {
   for (const path of currentSurfaces) {
     const source = read(path)
     assert.doesNotMatch(source, /v3\.3/i, `${path} must not present the retired baseline`)
@@ -74,7 +74,7 @@ test('known upstream issue mappings cannot regress', () => {
 
 test('frontier status is dated and separates every authority state', () => {
   const official = read('docs/toon-official-spec.md')
-  assert.match(official, /audited (?:on|at) 2026-09-23/i)
+  assert.match(official, /audited (?:on|at) 2026-12-16/i)
   for (const status of ['released', 'merged', 'draft', 'conflicting', 'rejected', 'userland-only']) {
     assert.match(official, new RegExp(`\\b${status}\\b`, 'i'), `missing ${status} status`)
   }
@@ -104,8 +104,8 @@ test('the TypeScript TOONL implementation names the unified v0.2 contract', () =
   }
 })
 
-test('the v4.1.1 options audit covers every pinned library and CLI option', () => {
-  const audit = read('docs/options-parity-v4.1.1.md')
+test('the v4.4.0 options audit covers every pinned library and CLI option', () => {
+  const audit = read('docs/options-parity-v4.4.0.md')
   const optionClassifications = new Map([
     ['encode.indentSize', 'fixed-here'],
     ['encode.indent', 'fixed-here'],
@@ -134,8 +134,8 @@ test('the v4.1.1 options audit covers every pinned library and CLI option', () =
   }
 
   assert.match(audit, /Of the 15 pinned entries, 3 are identical, 12 are fixed-here, and 0 are ledgered divergences\./)
-  assert.match(audit, /a9e6d97eca931379824f3b6a1ba8fbfbda7d3c53/)
-  assert.match(audit, /62f16b369408180f1faf1cba7da1b46d1f336f12/)
+  assert.match(audit, /92d7fc6d8af920afc99d1b6533cfc976c472fe7d/)
+  assert.match(audit, /d09c3d33e37389345a74bd96981eb96dd9be6c5e/)
   for (const issue of [308, 309, 360, 361, 362]) {
     assert.match(audit, new RegExp(`issues/${issue}`))
   }

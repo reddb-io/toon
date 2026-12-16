@@ -1,6 +1,6 @@
 import { ToonDecodeError, ToonError } from '../errors.js';
 import { decodeFromLines } from './stream.js';
-/** Reports incomplete v4.1 TOON and TOONL without weakening fail-fast decode. */
+/** Reports incomplete v4.4 TOON and TOONL without weakening fail-fast decode. */
 export function detectTruncation(input, options = {}) {
     const format = options.format ?? 'toon';
     if (format === 'toonl')

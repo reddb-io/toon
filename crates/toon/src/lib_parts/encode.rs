@@ -1,10 +1,10 @@
 // ---------------------------------------------------------------------------
-// The TOON v4.1 encoder (issue #210)
+// The TOON v4.4 encoder (issue #210)
 // ---------------------------------------------------------------------------
 //
 // A faithful port of the TypeScript reference encoder (`encode/serialize.ts`,
 // `encode/shape.ts`, `encode/replacer.ts`): keyed tabular form, recursive
-// nested field groups, and v4.1 quoting are unconditional, with no opt-in flag.
+// nested field groups, and v4.4 quoting are unconditional, with no opt-in flag.
 // The output carries no trailing newline and round-trips through the one event
 // decoder ([`decode_with_options`]).
 
@@ -23,7 +23,7 @@ pub enum PathSegment {
 /// TypeScript `undefined`); at the root [`None`] keeps the original value.
 pub type EncodeReplacer<'a> = dyn Fn(&str, &Value, &[PathSegment]) -> Option<Value> + 'a;
 
-/// Options for [`encode_with_options`]. Canonical v4.1 forms are unconditional;
+/// Options for [`encode_with_options`]. Canonical v4.4 forms are unconditional;
 /// the surviving wire-efficiency extensions remain explicit opt-ins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EncodeOptions {
@@ -66,7 +66,7 @@ struct ResolvedEncode {
     max_depth: usize,
 }
 
-/// Encodes a value as TOON v4.1 with explicit options.
+/// Encodes a value as TOON v4.4 with explicit options.
 pub fn encode_with_options(value: &Value, options: EncodeOptions) -> Result<String, EncodeError> {
     encode_inner(value, options, None)
 }
@@ -600,7 +600,7 @@ fn encode_cells(values: &[Value], delimiter: char) -> String {
         .join(&delimiter.to_string())
 }
 
-/// Like [`primitive_text`], but strings use the canonical v4.1 quoting rule.
+/// Like [`primitive_text`], but strings use the canonical v4.4 quoting rule.
 fn canonical_primitive_text(value: &Value, delimiter: char) -> String {
     match value {
         Value::String(text) => canonical_string_literal(text, delimiter),
@@ -616,7 +616,7 @@ fn canonical_string_literal(value: &str, delimiter: char) -> String {
     }
 }
 
-/// The §7.2 quoting checklist as the v4.1 reference encoder applies it:
+/// The §7.2 quoting checklist as the v4.4 reference encoder applies it:
 /// whitespace is tested against ASCII space and tab only (the TS
 /// `/^[ \t]|[ \t]$/`), so a value padded with non-ASCII whitespace such as
 /// U+00A0 stays bare, and a leading `#` is quoted so it never reads as a comment.

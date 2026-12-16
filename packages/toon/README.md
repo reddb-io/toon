@@ -2,7 +2,7 @@
 
 > **Attribution:** This is RedDB's TypeScript implementation of TOON - not the original project. The TOON format was created by Johann Schopplich; see the [official repo](https://github.com/toon-format/toon), [toon-format/spec](https://github.com/toon-format/spec), and [toonformat.dev](https://toonformat.dev) for the format spec and original project.
 
-TOON v4.1 parser and serializer, plus TOONL v0.2 append-only streaming, in dependency-free ESM.
+TOON v4.4 parser and serializer, plus TOONL v0.2 append-only streaming, in dependency-free ESM.
 
 Use `decode(text, { profile: 'canonical' })` and `encode(value, { profile: 'canonical' })`
 for standard TOON. The default `'reddb'` preserves historical files. Both
@@ -17,7 +17,7 @@ measurements live in [`benchmarks/`](../../benchmarks/README.md), not in this
 package README.
 
 `@reddb-io/toon` aims to stay drop-in compatible with the vendored
-`@toon-format/toon` revision. The [4.4 recovery changes](../../docs/options-parity-v4.1.1.md#non-strict-rows)
+`@toon-format/toon` revision. The [4.4 recovery changes](../../docs/options-parity-v4.4.0.md#non-strict-rows)
 affect malformed documents. CI runs the vendored upstream package unit suite through an
 import-mapping shim. Upstream-internal cases that cannot express public API
 compatibility are recorded with rationales in the ratcheting
@@ -26,7 +26,7 @@ ledger entries may only be removed.
 
 The published `toon` command is also drop-in compatible with the vendored
 upstream CLI suite. CI maps the upstream expectations onto this package's
-TypeScript bin and repeats its child-process cases against the Rust `toon` bin.
+TypeScript bin and runs the same public suite against the Rust `toon` bin.
 Tests coupled to upstream-private helpers are documented in the ratcheting
 [`skip-ledger.json`](../../scripts/upstream-cli-suite/skip-ledger.json), whose
 entries may only be removed.
@@ -69,7 +69,7 @@ round-trip true
 - `decode(input, options?)` decodes a TOON document to a JSON value. `decodeFromLines(lines, options?)` accepts pre-split lines.
 - `decodeStream` and `decodeStreamSync` expose positioned JSON-semantic events without building a value tree.
 - `encode(value, options?)` encodes canonical TOON. `encodeLines(value, options?)` yields its lines without trailing newlines.
-- `DELIMITERS`, `DEFAULT_DELIMITER`, `rawString`, `escapeString`, and `ToonDecodeError` match the canonical v4.1 helper surface.
+- `DELIMITERS`, `DEFAULT_DELIMITER`, `rawString`, `escapeString`, and `ToonDecodeError` match the canonical v4.4 helper surface.
 - `detectTruncation(input, { format?: 'toon' | 'toonl', ...parseOptions })` returns a structured completeness report instead of throwing. Complete input reports `complete: true`; truncated TOON arrays, cut nested bodies, TOONL trailer mismatches, and missing TOONL trailers report `kind`, `line`, `declared`, `actual`, and `message`.
 
 There is one codec. The pre-v4 engine and the `@reddb-io/toon/legacy` subpath that published it are gone; dotted keys are literal keys, and `decode`/`encode` are the whole decode and encode surface.
@@ -89,7 +89,7 @@ In TOON, only a quote at the start of a token introduces a string that must clos
 `decode` and `decodeFromLines` accept an experimental `reviver` option. This
 frontier is audited from upstream PR
 [`toon-format/toon#294`](https://github.com/toon-format/toon/pull/294) at commit
-`b3e4f61609ee7d676c0066440964a9f01ab767b7`; it is not normative TOON v4.1
+`b3e4f61609ee7d676c0066440964a9f01ab767b7`; it is not normative TOON v4.4
 behavior and may change when that PR merges or ships in an upstream release.
 Calls are depth-first and bottom-up. The callback receives a string property
 key, the current value, and a root-relative path whose array segments are
@@ -241,21 +241,21 @@ huge: 1e+21
 
 ### Encode Extensions
 
-With no encode options, output remains canonical TOON v4.1. Nested field groups
+With no encode options, output remains canonical TOON v4.4. Nested field groups
 and keyed tabular maps are not extensions: v4.0 absorbed them and the canonical
 encoder uses them automatically. Primitive-array and object-array extension
 wires are recognized by default and emitted only when requested. Cyclic
 discriminated arrays require an explicit option for both reconstruction and
-emission because their wire is also valid as a literal v4.1 object. The
+emission because their wire is also valid as a literal v4.4 object. The
 extension model is specified in
 [`docs/toon-reddb-spec.md`](../../docs/toon-reddb-spec.md).
 
 In every example below, the `assert` lines are the guarantees — lossless round-trip, and canonical fallback for ineligible data — kept executable without polluting the output, which is always a plain TOON document.
 
 - `primitiveArrayColumns` emits primitive list columns such as `tags[;]` inside otherwise tabular object arrays. Spec: [Primitive-array columns](../../docs/proposals/primitive-array-columns.md).
-  By default, or when a row is not eligible, output falls back losslessly to canonical TOON v4.1.
+  By default, or when a row is not eligible, output falls back losslessly to canonical TOON v4.4.
 
-Default output, canonical v4.1:
+Default output, canonical v4.4:
 
 ```js
 import { encode } from '@reddb-io/toon'
@@ -289,9 +289,9 @@ users[1]{id,tags[;]}:
 ```
 
 - `objectArrayColumns` emits child tables for array-valued object columns. Spec: [Child tables and matrix](../../docs/proposals/child-tables-and-matrix.md).
-  By default, or when a child array is not eligible, output falls back losslessly to canonical TOON v4.1.
+  By default, or when a child array is not eligible, output falls back losslessly to canonical TOON v4.4.
 
-Default output, canonical v4.1:
+Default output, canonical v4.4:
 
 ```js
 import { encode } from '@reddb-io/toon'
@@ -329,9 +329,9 @@ orders[1]{id,items{sku,qty}}:
 ```
 
 - `cyclicDiscriminatedArrays` emits the specialized wire for eligible top-level event arrays whose discriminator values repeat in a stable cycle. Spec: [Cyclic discriminated arrays](../../docs/proposals/cyclic-discriminated-arrays.md).
-  By default, or when the discriminator order is not eligible, output falls back losslessly to canonical TOON v4.1.
+  By default, or when the discriminator order is not eligible, output falls back losslessly to canonical TOON v4.4.
 
-Default output, canonical v4.1 — the discriminator repeats in every row:
+Default output, canonical v4.4 — the discriminator repeats in every row:
 
 ```js
 import { encode } from '@reddb-io/toon'
@@ -359,7 +359,7 @@ events[12]{type,payload{id}}:
   logout,evt_12
 ```
 
-The same value with `cyclicDiscriminatedArrays: true` — the `order`, `discriminator`, and `rows` fields are data (a strict TOON v4.1 decoder reads them as a literal object), not mode flags:
+The same value with `cyclicDiscriminatedArrays: true` — the `order`, `discriminator`, and `rows` fields are data (a strict TOON v4.4 decoder reads them as a literal object), not mode flags:
 
 ```js
 import assert from 'node:assert/strict'

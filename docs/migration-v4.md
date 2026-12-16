@@ -1,4 +1,4 @@
-# Migrating to the TOON v4.1 baseline
+# Migrating to the TOON v4.4.0 baseline
 
 **tl;dr.** This repository rebased its baseline from the official TOON working
 draft **v3.3** to the official **v4.1** specification (see
@@ -10,10 +10,30 @@ folding* and decoder *path expansion*. Strict mode was **hardened**. This
 document enumerates every breaking change for downstream consumers, with the
 concrete before/after decode (or encode) behavior for each.
 
-The pinned checkpoint moved with the rebase: the `vendor/toon` and
-`vendor/toon-spec` submodules are bumped to the **v4.1.1** commits
-(`a9e6d97` / `62f16b3`). Conformance is proven against the renormalized v4
-fixture corpus.
+## Upgrading from 4.1.1 to 4.4.0
+
+The two submodules now point to `toon-format/toon` at `92d7fc6` and
+`toon-format/spec` at `d09c3d3`. The original 4.1.1 corpus has 531 unchanged
+outcomes and seven new rejections in tolerant mode. Supply exactly one cell
+per leaf and a colon for each keyed row. Use `""` to preserve an empty cell.
+
+1. Set the profile in the integration or batch metadata. For a field such as
+   `tags[;]`, `canonical` keeps the literal key and `reddb` decodes a list.
+   Quote `"tags[;]"` for a literal key across both profiles. See the
+   [profile examples](toon-reddb-spec.md#choosing-a-profile).
+2. Use a positive integer for `indentSize` or `--indent`. A two-space level
+   uses `--indent 2`. Both CLIs reject malformed UTF-8 even with `--no-strict`.
+   In tolerant mode, duplicate keys keep their first position and last value.
+3. Update Rust struct literals with `profile: ToonProfile::RedDb` or
+   `..Default::default()`. Use `ToonProfile::Canonical` for standard exchange.
+4. Deploy readers first. Preserve original bytes and compare reads offline.
+   Send each TOONL document closed by `closeTransformInterleaved` separately.
+   Keep the single-header cursor distinct from a tagged log's sequence.
+5. For rollback, pause new writers, restore the previous writer for compatible
+   consumers and keep a 4.4 reader for previously written canonical documents.
+   Check keys, types and sequence before resuming.
+
+The remaining sections document the original pre-v4 migration.
 
 ## Who this is for
 
@@ -215,7 +235,7 @@ a:
 **Migration.** Fix the source documents, or pass `{ strict: false }` (JS) /
 `strict: false` (Rust) to opt into the lenient recovery behavior
 (last-write-wins on duplicates, tolerant indentation). Non-strict decode is an
-upstream v4.1.1 option, not a second engine.
+upstream v4.4.0 option, not a second engine.
 
 ## Absorbed mechanisms (design history, not a break)
 

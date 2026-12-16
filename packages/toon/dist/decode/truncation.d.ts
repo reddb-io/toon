@@ -10,5 +10,5 @@ export interface TruncationReport {
     actual: number | null;
     message: string | null;
 }
-/** Reports incomplete v4.1 TOON and TOONL without weakening fail-fast decode. */
+/** Reports incomplete v4.4 TOON and TOONL without weakening fail-fast decode. */
 export declare function detectTruncation(input: string, options?: TruncationOptions): TruncationReport;

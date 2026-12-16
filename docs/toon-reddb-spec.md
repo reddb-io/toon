@@ -1,6 +1,6 @@
-# TOON v4.1 — reddb-io opt-in extensions
+# TOON v4.4 — reddb-io opt-in extensions
 
-**tl;dr.** This document specifies the userland extensions that reddb-io layers over the official **TOON v4.1** baseline. Primitive-array and object-array wires decode by default and encode only when requested. Cyclic discriminated arrays require an explicit decode or encode option because their wire is also a valid literal v4.1 object. Delimiter choice is official v4.1 configuration, while the depth guard and `detectTruncation` are local APIs rather than wire grammar. Nested field groups and keyed tabular form were absorbed by v4.1; their sections below are design history and upstream now governs them. See the [v4.1 migration notes](migration-v4.md) for the retired pre-v4 behavior. We thank the [toon-format](https://github.com/toon-format/spec) team and author Johann Schopplich for a standard clean enough to extend safely.
+**tl;dr.** This document specifies the userland extensions that reddb-io layers over the official **TOON v4.4** baseline. Primitive-array and object-array wires decode by default and encode only when requested. Cyclic discriminated arrays require an explicit decode or encode option because their wire is also a valid literal v4.4 object. Delimiter choice is official v4.4 configuration, while the depth guard and `detectTruncation` are local APIs rather than wire grammar. Nested field groups and keyed tabular form were absorbed by v4.0; their sections below are design history and upstream now governs them. See the [v4.4 migration notes](migration-v4.md) for the retired pre-v4 behavior. We thank the [toon-format](https://github.com/toon-format/spec) team and author Johann Schopplich for a standard clean enough to extend safely.
 
 ## Acknowledgment
 
@@ -10,17 +10,17 @@ over **TOON**, the Token-Oriented Object Notation. TOON is the work of the
 Schopplich, released under the MIT License; we are grateful for a base
 specification that is deterministic, minimally-quoted, and clean enough that our
 additions can be explicit and lossless. Nothing here replaces the official
-**TOON v4.1** specification. A strict parser can give an extension marker
+**TOON v4.4** specification. A strict parser can give an extension marker
 a different, valid meaning. The profile is part of the producer and consumer
 contract.
-The default encoder output is canonical TOON v4.1. Our thanks to the toon-format
+The default encoder output is canonical TOON v4.4. Our thanks to the toon-format
 team for the standard this document builds on.
 
 ## Introduction
 
 This is the normative specification of the opt-in *extensions* this repository
-layers on the official TOON v4.1 baseline — the reddb-io flavor. It is not a
-competing dialect: the baseline is plain TOON v4.1, and these extensions are
+layers on the official TOON v4.4 baseline — the reddb-io flavor. It is not a
+competing dialect: the baseline is plain TOON v4.4, and these extensions are
 strictly additive and opt-in on encode. It answers, precisely: which official
 specification we implement, what we add on top of it, and what compatibility is
 guaranteed between the two. It absorbs and replaces the repository's former
@@ -56,9 +56,9 @@ RECOMMENDED, MAY, and OPTIONAL are to be interpreted as described in RFC 2119.
 ## Baseline: the official TOON specification
 
 The official TOON specification is `SPEC.md` in
-[toon-format/spec](https://github.com/toon-format/spec) (**v4.1**), vendored in
+[toon-format/spec](https://github.com/toon-format/spec) (**v4.4**), vendored in
 this repository as the `vendor/toon-spec` git submodule. The submodule pin — the
-v4.1.1 checkpoint (`vendor/toon-spec` at `62f16b3`, `vendor/toon` at `a9e6d97`)
+v4.4.0 checkpoint (`vendor/toon-spec` at `d09c3d3`, `vendor/toon` at `92d7fc6`)
 — is the exact revision our conformance suite targets. Both implementations (the
 Rust crate `reddb-io-toon` and the JS package `@reddb-io/toon`) target the full
 official v4 fixture corpus at that checkpoint. Explicit expected-failure
@@ -151,7 +151,7 @@ and acknowledge only complete rows.
 | Rust — `encode_with_options(value, EncodeOptions)` | `delimiter: ',' \| '\t' \| '\|'` | automatic | `primitive_array_columns: true` | `object_array_columns: true` | `cyclic_discriminated_arrays: true` |
 | `tq` (TOON output) | `--delimiter comma\|tab\|pipe` | automatic; old flags are deprecated no-ops | `--primitive-array-columns` | `--object-array-columns` | `--cyclic-discriminated-arrays` |
 
-Delimiter choice is pure TOON v4.1 for arrays and tabular rows: encoders emit
+Delimiter choice is pure TOON v4.4 for arrays and tabular rows: encoders emit
 the active-delimiter declaration in the header (`[N|]`, `[N\t]`, and matching
 field lists) and quote cells that contain the active delimiter. Official keyed
 tabular headers carry the same declaration after the keyed marker, for example
@@ -159,7 +159,7 @@ tabular headers carry the same declaration after the keyed marker, for example
 
 ## Extension 1 — Nested tabular headers
 
-> **Design history — absorbed by the official spec at v4.0.** This mechanism was adopted into the official TOON specification at v4.0 (as *nested field groups*, upstream RFC [toon-format/spec#46](https://github.com/toon-format/spec/issues/46)). The official v4.1 syntax and semantics now govern; the description below is retained as design history of how the reddb flavor first shipped it, and the [proposal](proposals/nested-tabular-headers.md) records the motivation, frozen grammar, and measured numbers. Canonical encoders select the official form automatically.
+> **Design history — absorbed by the official spec at v4.0.** This mechanism was adopted into the official TOON specification at v4.0 (as *nested field groups*, upstream RFC [toon-format/spec#46](https://github.com/toon-format/spec/issues/46)). The official v4.4 syntax and semantics now govern; the description below is retained as design history of how the reddb flavor first shipped it, and the [proposal](proposals/nested-tabular-headers.md) records the motivation, frozen grammar, and measured numbers. Canonical encoders select the official form automatically.
 
 The tabular form (`key[N]{fields}:`) requires every column to be a primitive.
 This extension lets a column itself be a uniform nested object, declared
@@ -214,7 +214,7 @@ Rules:
 
 ## Extension 2 — Keyed-map collapse
 
-> **Design history — absorbed by the official spec at v4.0.** This mechanism was adopted into the official TOON specification at v4.0 (as the *keyed tabular form*, upstream RFC [toon-format/spec#57](https://github.com/toon-format/spec/issues/57)). The official v4.1 syntax and semantics now govern; the description below is retained as design history, and the [proposal](proposals/keyed-map-collapse.md) documents the earlier no-count trade-off. Canonical encoders now select the official counted form automatically.
+> **Design history — absorbed by the official spec at v4.0.** This mechanism was adopted into the official TOON specification at v4.0 (as the *keyed tabular form*, upstream RFC [toon-format/spec#57](https://github.com/toon-format/spec/issues/57)). The official v4.4 syntax and semantics now govern; the description below is retained as design history, and the [proposal](proposals/keyed-map-collapse.md) documents the earlier no-count trade-off. Canonical encoders now select the official counted form automatically.
 
 *Origin: upstream RFC [toon-format/spec#57](https://github.com/toon-format/spec/issues/57).*
 
@@ -270,10 +270,10 @@ Rules:
 
 - The header is `key{fields}:` — object-typed because there is **no `[N]`
   segment**. Before v4.0 absorbed this form, a strict spec-only decoder rejected
-  it (fail-closed) instead of reading a different shape; a conformant v4.1
+  it (fail-closed) instead of reading a different shape; a conformant v4.4
   decoder now reads it natively.
 - Each row is `mapKey: cells`, one line per entry, indented one level. Map keys in
-  row position follow the standard TOON v4.1 key-quoting rules.
+  row position follow the standard TOON v4.4 key-quoting rules.
 - Non-uniform maps stay in the ordinary object form. Round-trip is lossless
   in every case.
 - Nested (recursive) leaves are eligible only when [nested tabular
@@ -300,7 +300,7 @@ until there is real repetition to amortize. The trade-off is that a producer
 emitting maps of size one never sees the collapsed form even with the option on;
 this is intentional and keeps the encoder's output stable and predictable rather
 than flipping shape at a size-one boundary. Round-trip is lossless either way,
-because a non-collapsed map is just standard TOON v4.1.
+because a non-collapsed map is just standard TOON v4.4.
 
 ## Extension 3 — Primitive-array columns
 
@@ -317,7 +317,7 @@ because a non-collapsed map is just standard TOON v4.1.
 > default for filtering-heavy prompts.
 
 Arrays of uniform objects sometimes contain fields whose values are arrays of
-primitive scalars. TOON v4.1 cannot keep that containing array tabular, because
+primitive scalars. TOON v4.4 cannot keep that containing array tabular, because
 the array-valued field is not itself primitive. This extension lets an otherwise
 tabular object array declare such a field as a primitive-list cell:
 
@@ -353,7 +353,7 @@ only when **all** of the following hold:
 4. the list sub-delimiter differs from the active row delimiter.
 
 Null list fields, mixed scalar/object list items, sparse rows, and heterogeneous
-object shapes fall back to ordinary TOON v4.1. The encoder MUST NOT raise an
+object shapes fall back to ordinary TOON v4.4. The encoder MUST NOT raise an
 error for ordinary ineligible data.
 
 Quoting follows the scalar cell rules. A string item is quoted when it would need
@@ -385,7 +385,7 @@ malformed quoted subcell is still rejected by the quote scanner.
 > default for filtering-heavy prompts.
 
 Arrays of uniform objects sometimes contain fields whose values are themselves
-arrays of uniform objects. TOON v4.1 must expand the parent rows because the
+arrays of uniform objects. TOON v4.4 must expand the parent rows because the
 child array is not primitive. This extension keeps the parent table and emits
 the child rows immediately below the parent row. The parent cell stores the
 child row count:
@@ -400,7 +400,7 @@ orders[2|]{id|customer|items{sku|quantity|components{part|lot|ok}}}:
   ord_002|cust_b|0
 ```
 
-This decodes to the same JSON shape as the expanded TOON v4.1 list form:
+This decodes to the same JSON shape as the expanded TOON v4.4 list form:
 `orders[].items[]` is an object array, and `items[].components[]` is another
 object array. The grammar is recursive:
 
@@ -424,7 +424,7 @@ form only when **all** of the following hold:
 
 If any row contains a scalar child value, a mixed object/scalar child array, a
 heterogeneous child object shape, or a depth violation, the encoder falls back
-losslessly to ordinary TOON v4.1.
+losslessly to ordinary TOON v4.4.
 
 The same header form also carries fixed-width primitive matrices. A root or
 field value shaped as a uniform non-empty list of primitive lists MAY encode as:
@@ -444,7 +444,7 @@ decodes back to a row array, not an object wrapper.
 > **Proposal history:** [Cyclic discriminated arrays](proposals/cyclic-discriminated-arrays.md) — **stage 4 (graduated)**, landed via [#150](https://github.com/reddb-io/toon/issues/150) / [#151](https://github.com/reddb-io/toon/issues/151). The proposal records the rejected broader heterogeneous-array design, the frozen complete-cycle grammar, and the shipped benchmark re-measurement.
 
 Strongly cyclic event streams repeat a discriminator such as `type`, `kind`, or
-`event` in a stable order. TOON v4.1 repeats that discriminator in every row.
+`event` in a stable order. TOON v4.4 repeats that discriminator in every row.
 This extension emits an ordinary nested TOON object whose metadata fields carry
 the original interleaving and whose tabular sub-tables group rows by
 discriminator label. Scalar common-prefix fields are factored into a shared
@@ -519,7 +519,7 @@ Grammar:
   header MUST include a `.length` guard column plus fixed numeric element paths
   such as `labels.length|labels.0|labels.1`. Non-uniform nested object shapes,
   non-uniform array lengths, nested arrays, and mixed scalar/object paths are
-  ineligible for this extension and fall back to canonical TOON v4.1.
+  ineligible for this extension and fall back to canonical TOON v4.4.
 
 With cyclic reconstruction enabled, a malformed cyclic object,
 missing metadata field, duplicate metadata field, invalid order expression,
@@ -532,10 +532,10 @@ each row as:
 { [discriminator]: label, ...commonRow, ...groupPayload }
 ```
 
-A strict TOON v4.1 decoder has no knowledge of this extension and therefore
+A strict TOON v4.4 decoder has no knowledge of this extension and therefore
 MUST read the wire literally as the nested object shown above: scalar `order`,
 `discriminator`, and `rows` fields plus ordinary tabular fields named `common`
-and by discriminator labels. Strict v4.1 read is not an error and does not
+and by discriminator labels. Strict v4.4 read is not an error and does not
 reconstruct the original array. Extension-aware decoders are required when the
 wire is intended to round-trip back to the source array.
 
@@ -562,7 +562,7 @@ this form only when **all** of the following hold:
    eligible only when they are primitive arrays with the same fixed length across
    all rows in that discriminator sub-table.
 
-Any ordinary ineligible value falls back to canonical TOON v4.1. The encoder
+Any ordinary ineligible value falls back to canonical TOON v4.4. The encoder
 MUST NOT raise an error merely because a value is irregular, too short,
 partially cyclic, random, has non-string discriminator values, lacks an eligible
 discriminator, contains a tail after the last complete cycle, or fails the order
@@ -580,7 +580,7 @@ and 26.9% token reductions for the 24-, 90-, 240-, and 500-row cyclic datasets.
 
 > **Proposal history:** [Delimiter choice](proposals/delimiter-choice.md) — **stage 4 (graduated)**. The proposal records why comma stays the default and when to reach for tab or pipe, with measured trade-offs and the upstream RFC link.
 
-TOON v4.1 supports three delimiters — comma (default), tab (HTAB), and pipe
+TOON v4.4 supports three delimiters — comma (default), tab (HTAB), and pipe
 (`|`) — selected by the encoder as the *document delimiter* and declared per
 array header as the *active delimiter*. The reddb-io flavor makes no change to
 this mechanism and adds no fourth delimiter; our decisions are about *defaults*
@@ -747,10 +747,10 @@ the measured reports.
 
 TOONL ([`toonl-reddb-spec.md`](toonl-reddb-spec.md)) is an independent line-oriented streaming
 extension with its own versioning; it is unaffected by this document. The
-TOONL close-transform continues to target canonical TOON v4.1 documents and does
+TOONL close-transform continues to target canonical TOON v4.4 documents and does
 **not** emit the primitive-array-column, object-array-column, or cyclic-
 discriminated-array extension forms defined here. It may emit nested field
-groups and keyed tabular form because those are canonical v4.1. The two
+groups and keyed tabular form because those are canonical v4.4. The two
 concerns compose cleanly but are specified separately.
 
 ## Conformance
@@ -760,7 +760,7 @@ behavior. Reproduce the public paths with
 `node --test packages/toon/test/conformance.test.mjs` and
 `cargo test -p reddb-io-toon --test spec_conformance`:
 
-- `vendor/toon-spec/tests/fixtures/` — the pinned upstream v4.1
+- `vendor/toon-spec/tests/fixtures/` — the pinned upstream v4.4
   baseline, run by both the Rust crate and the JS package.
 - `tests/corpus/toon/` and `tests/corpus/wire-efficiency/` — exact encode bytes
   and decode values for canonical forms and local extensions, including

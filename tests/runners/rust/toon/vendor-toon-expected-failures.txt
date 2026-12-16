@@ -1,6 +1,6 @@
 # Divergences between this implementation and vendor/toon (toon-format/toon).
 #
-# Source: vendor/toon pinned at a9e6d97eca931379824f3b6a1ba8fbfbda7d3c53 (v4.1.1).
+# Source: vendor/toon pinned at 92d7fc6d8af920afc99d1b6533cfc976c472fe7d (v4.4.0).
 #
 # The toon-format/toon reference library has no standalone machine-readable
 # fixture vectors (its test data is embedded in TypeScript test files).

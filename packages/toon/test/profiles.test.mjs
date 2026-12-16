@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { decode as reference } from '@toon-format/toon'
+import { decode as reference } from '../../../vendor/toon/packages/toon/src/index.ts'
 
 import {
   buildValueFromEvents, closeTransformInterleaved, decode, decodeFromLines, decodeLines,

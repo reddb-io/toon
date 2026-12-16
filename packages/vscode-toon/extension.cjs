@@ -37,7 +37,7 @@ function settings() {
 
 function encodeOptions(indentSize) {
   const delimiter = { comma: ',', tab: '\t', pipe: '|' }[settings().get('delimiter', 'comma')] ?? ','
-  return { delimiter, indentSize }
+  return { delimiter, indentSize, profile: settings().get('profile', 'reddb') }
 }
 
 function activate(context) {
@@ -52,7 +52,7 @@ function activate(context) {
       diagnostics.delete(document.uri)
       return
     }
-    const found = core.validate(await loadCodec(), document.languageId, document.getText())
+    const found = core.validate(await loadCodec(), document.languageId, document.getText(), encodeOptions())
     if (!found) {
       diagnostics.set(document.uri, [])
       return
@@ -97,7 +97,7 @@ function activate(context) {
       const codec = await loadCodec()
       const content = target === 'toon'
         ? core.jsonToToon(codec, text, encodeOptions(2))
-        : core.toonToJson(codec, text, document.languageId)
+        : core.toonToJson(codec, text, document.languageId, encodeOptions())
       const opened = await vscode.workspace.openTextDocument({ language: target === 'toon' ? 'toon' : 'json', content })
       await vscode.window.showTextDocument(opened, { preview: false })
     } catch (error) {

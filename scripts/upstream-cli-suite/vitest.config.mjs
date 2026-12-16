@@ -58,7 +58,6 @@ function adaptUpstreamCli() {
   }
 }
 
-const rustTarget = process.env.TOON_CLI_TARGET === 'rust'
 const wholeFileSkips = ledger.entries
   .filter((entry) => entry.case === undefined)
   .map(({ test }) => `${upstreamTests}/${test}`)
@@ -73,9 +72,7 @@ export default defineConfig({
   },
   test: {
     root,
-    include: rustTarget
-      ? [`${upstreamTests}/cli-process.test.ts`]
-      : [`${upstreamTests}/**/*.test.ts`],
+    include: [`${upstreamTests}/**/*.test.ts`],
     exclude: wholeFileSkips,
   },
 })

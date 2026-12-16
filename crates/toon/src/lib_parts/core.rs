@@ -377,7 +377,7 @@ struct TaggedToonlWriterLane {
 // ---------------------------------------------------------------------------
 
 impl Document {
-    /// Parses a v4.1 document whose root is an object.
+    /// Parses a v4.4 document whose root is an object.
     pub fn parse(input: &str) -> Result<Self, ParseError> {
         Self::parse_with_options(input, &DecodeOptions::default())
     }
@@ -631,7 +631,7 @@ impl Value {
         decode(input)
     }
 
-    /// Decodes TOON v4.1 per spec §5 root-form discovery.
+    /// Decodes TOON v4.4 per spec §5 root-form discovery.
     pub fn parse_with_options(input: &str, options: &DecodeOptions) -> Result<Self, ParseError> {
         decode_with_options(input, options)
     }

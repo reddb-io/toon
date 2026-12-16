@@ -1,6 +1,6 @@
 name: Cross-implementation diff
 
-# Weekly toon-diff run (docs/upstream-monitoring.md): the upstream TypeScript
+# Manual toon-diff run (docs/upstream-monitoring.md): the upstream TypeScript
 # reference, @reddb-io/toon and the Rust toon CLI round-trip toon-diff's corpus
 # and mutated cases through every ordered engine pair. Report-only: it never
 # gates a release, and a failure is a finding to triage.
@@ -17,7 +17,7 @@ concurrency:
 
 env:
   TOON_DIFF_REVISION: 7a42c58fe7b528feb00b1c0aef673cca9f1e1045
-  UPSTREAM_TOON_VERSION: 4.1.1
+  UPSTREAM_TOON_VERSION: 4.4.0
 
 jobs:
   matrix:

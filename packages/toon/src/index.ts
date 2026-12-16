@@ -1,5 +1,5 @@
 /**
- * @reddb-io/toon — TOON v4.1 encoder/decoder and TOONL v0.2 streaming, in
+ * @reddb-io/toon — TOON v4.4 encoder/decoder and TOONL v0.2 streaming, in
  * dependency-free ESM. The TOON side decodes to (and encodes from) plain JSON
  * values; the TOONL side is built for append-only streams.
  */

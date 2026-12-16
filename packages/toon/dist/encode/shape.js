@@ -1,5 +1,5 @@
 import { isPlainObject, isPrimitive } from './normalize.js';
-/** Finds the recursive uniform shape required by v4.1 and extension tables. */
+/** Finds the recursive uniform shape required by v4.4 and extension tables. */
 export function tabularFields(rows, options = {}) {
     if (options.objectArrayColumns === true) {
         const fixedLength = matrixLength(rows);

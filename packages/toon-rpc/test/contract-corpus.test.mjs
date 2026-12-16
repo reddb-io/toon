@@ -10,9 +10,9 @@ import { Client, RpcError, Server } from '../dist/index.js';
 const SCHEMA_VERSION = 'toon-rpc-fixtures-v1';
 const PROTOCOL_VERSION = '1.0';
 const CHECKPOINT = {
-  version: '4.1.1',
+  version: '4.4.0',
   repository: 'toon-format/spec',
-  revision: '62f16b369408180f1faf1cba7da1b46d1f336f12',
+  revision: 'd09c3d33e37389345a74bd96981eb96dd9be6c5e',
 };
 const corpusUrl = new URL('../../../tests/corpus/toon-rpc/contract.json', import.meta.url);
 const schemaUrl = new URL('../../../tests/corpus/toon-rpc/fixtures.schema.json', import.meta.url);

@@ -10,7 +10,7 @@ export interface ShapeOptions {
     objectArrayColumns?: boolean;
     primitiveArrayColumns?: boolean;
 }
-/** Finds the recursive uniform shape required by v4.1 and extension tables. */
+/** Finds the recursive uniform shape required by v4.4 and extension tables. */
 export declare function tabularFields(rows: any[], options?: ShapeOptions): FieldNode[] | undefined;
 /** Keyed form additionally requires at least two non-empty object entries. */
 export declare function keyedFields(value: Record<string, any>, options?: ShapeOptions): FieldNode[] | undefined;

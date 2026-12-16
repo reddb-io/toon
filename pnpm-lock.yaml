@@ -36,9 +36,6 @@ importers:
 
   packages/toon:
     devDependencies:
-      '@toon-format/toon':
-        specifier: 4.4.0
-        version: 4.4.0
       '@types/node':
         specifier: 22.10.2
         version: 22.10.2
@@ -103,7 +100,14 @@ importers:
         specifier: 5.9.2
         version: 5.9.2
 
-  packages/vscode-toon: {}
+  packages/vscode-toon:
+    devDependencies:
+      vscode-oniguruma:
+        specifier: 2.0.1
+        version: 2.0.1
+      vscode-textmate:
+        specifier: 9.3.2
+        version: 9.3.2
 
 packages:
 
@@ -441,9 +445,6 @@ packages:
 
   '@toon-format/spec@file:vendor/toon-spec':
     resolution: {directory: vendor/toon-spec, type: directory}
-
-  '@toon-format/toon@4.4.0':
-    resolution: {integrity: sha512-A6UcsVoWbNdhdLNhJbe6JpRlocmf/DZGG57fur3bd8oQtsjBaKWo2hHbOU2zTuy+byUmLIOyP1xJeitopCZzpQ==}
 
   '@types/chai@5.2.3':
     resolution: {integrity: sha512-Mw558oeA9fFbv65/y4mHtXDs9bPnFMZAL/jxdPFUpOHHIXX91mcgEHbS5Lahr+pwZFR8A7GQleRWeI6cGFC2UA==}
@@ -951,6 +952,12 @@ packages:
       jsdom:
         optional: true
 
+  vscode-oniguruma@2.0.1:
+    resolution: {integrity: sha512-poJU8iHIWnC3vgphJnrLZyI3YdqRlR27xzqDmpPXYzA93R4Gk8z7T6oqDzDoHjoikA2aS82crdXFkjELCdJsjQ==}
+
+  vscode-textmate@9.3.2:
+    resolution: {integrity: sha512-n2uGbUcrjhUEBH16uGA0TvUfhWwliFZ1e3+pTjrkim1Mt7ydB41lV08aUvsi70OlzDWp6X7Bx3w/x3fAXIsN0Q==}
+
   which@2.0.2:
     resolution: {integrity: sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA==}
     engines: {node: '>= 8'}
@@ -1183,8 +1190,6 @@ snapshots:
     optional: true
 
   '@toon-format/spec@file:vendor/toon-spec': {}
-
-  '@toon-format/toon@4.4.0': {}
 
   '@types/chai@5.2.3':
     dependencies:
@@ -1694,6 +1699,10 @@ snapshots:
       - terser
       - tsx
       - yaml
+
+  vscode-oniguruma@2.0.1: {}
+
+  vscode-textmate@9.3.2: {}
 
   which@2.0.2:
     dependencies:

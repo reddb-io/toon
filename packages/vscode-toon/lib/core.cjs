@@ -23,10 +23,10 @@ function diagnosticFor(error, text) {
 }
 
 /** Strict-decodes a document; returns `null` when it is valid. */
-function validate(codec, languageId, text) {
+function validate(codec, languageId, text, options = {}) {
   try {
     if (languageId === 'toonl') codec.parseRecords(text)
-    else codec.decode(text)
+    else codec.decode(text, { profile: options.profile })
     return null
   } catch (error) {
     return diagnosticFor(error, text)
@@ -39,7 +39,7 @@ function validate(codec, languageId, text) {
  */
 function formatToon(codec, text, options = {}) {
   if (/^ *#/m.test(text)) return { skipped: 'Formatting would drop the comment lines in this document.' }
-  const formatted = codec.encode(codec.decode(text), options)
+  const formatted = codec.encode(codec.decode(text, { profile: options.profile }), options)
   return { text: text.endsWith('\n') ? `${formatted}\n` : formatted }
 }
 
@@ -47,8 +47,8 @@ function jsonToToon(codec, text, options = {}) {
   return codec.encode(JSON.parse(text), options)
 }
 
-function toonToJson(codec, text, languageId = 'toon') {
-  const value = languageId === 'toonl' ? codec.parseRecords(text) : codec.decode(text)
+function toonToJson(codec, text, languageId = 'toon', options = {}) {
+  const value = languageId === 'toonl' ? codec.parseRecords(text) : codec.decode(text, { profile: options.profile })
   return `${JSON.stringify(value, null, 2)}\n`
 }
 

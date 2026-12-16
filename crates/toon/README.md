@@ -2,7 +2,7 @@
 
 > **Attribution:** This is RedDB's Rust implementation of TOON - not the original project. The TOON format was created by Johann Schopplich; see the [official repo](https://github.com/toon-format/toon), [toon-format/spec](https://github.com/toon-format/spec), and [toonformat.dev](https://toonformat.dev) for the format spec and original project.
 
-Rust parser, serializer, document model, encode extensions, and TOONL v0.2 stream utilities for TOON v4.1.
+Rust parser, serializer, document model, encode extensions, and TOONL v0.2 stream utilities for TOON v4.4.
 
 Set `profile: ToonProfile::Canonical` in `DecodeOptions` and `EncodeOptions`
 for standard TOON. `ToonProfile::RedDb` preserves historical reading by
@@ -36,16 +36,16 @@ assert!(decode_iter(input).all(|event| event.is_ok()));
 
 Main entry points:
 
-- `decode(input)` and `decode_with_options(input, options)` parse any v4.1 root value.
+- `decode(input)` and `decode_with_options(input, options)` parse any v4.4 root value.
 - `decode_reader(reader)` and `decode_reader_with_options(reader, options)` accept `BufRead` input.
 - `decode_iter(input)` and `decode_event_reader(reader, options)` lazily yield positioned events.
-- `encode(value)` and `encode_with_options(value, options)` emit canonical v4.1.
+- `encode(value)` and `encode_with_options(value, options)` emit canonical v4.4.
 - `DecodeOptions`, `EncodeOptions`, `DecodeError`, and `EncodeError` are the option and error surfaces.
-- `Value::parse_toon`, `Document::parse`, and the common canonical-output methods delegate to those v4.1 entry points.
+- `Value::parse_toon`, `Document::parse`, and the common canonical-output methods delegate to those v4.4 entry points.
 - `Document::parse(input)` and `Document::parse_with_options(input, &options)` require an object root.
 - `Value::from_json_str(input)` and `Value::from_json_value(value)` convert JSON into the same model.
-- `to_canonical_toon()` emits canonical v4.1.
-- `to_toon_with_options(options)` emits canonical v4.1 plus any requested extensions.
+- `to_canonical_toon()` emits canonical v4.4.
+- `to_toon_with_options(options)` emits canonical v4.4 plus any requested extensions.
 - `try_to_canonical_toon()` and `try_to_toon_with_options(options)` return `EncodeError`.
 - `to_json_value()` and `to_json_string(compact)` convert back to `serde_json`.
 
@@ -80,7 +80,7 @@ Build with `default-features = false` to drop the `serde` dependency.
 
 ## Parse Options
 
-Strict mode is on by default and enforces the hardened v4.1 error checklist.
+Strict mode is on by default and enforces the hardened v4.4 error checklist.
 
 ```rust
 use reddb_io_toon::{decode, decode_with_options, DecodeOptions};
@@ -172,13 +172,13 @@ bytes.
 
 ## Encode options
 
-`EncodeOptions::default()` preserves canonical TOON v4.1. The common value
+`EncodeOptions::default()` preserves canonical TOON v4.4. The common value
 methods accept the same `EncodeOptions` and delegate to the same encoder — there
 is no second option shape to convert from. Extension fallbacks are lossless.
 
 ## Canonical nested and keyed tables
 
-Nested field groups and keyed tabular form are released v4.1 features, not
+Nested field groups and keyed tabular form are released v4.4 features, not
 RedDB extensions. Eligible values use them automatically on the canonical
 path. The `nested_tabular_headers` and `keyed_map_collapse` fields are
 deprecated no-ops; they cannot disable or enable official syntax.
@@ -208,7 +208,7 @@ Ineligible shapes fall back losslessly to the corresponding canonical list or
 object form. The design-history proposals record how the repository reached
 [nested field groups](../../docs/proposals/nested-tabular-headers.md) and
 [keyed tabular form](../../docs/proposals/keyed-map-collapse.md); the upstream
-v4.1 specification now governs both.
+v4.4 specification now governs both.
 
 ## `primitive_array_columns`
 

@@ -1,4 +1,4 @@
-// Event-based streaming decoder (ADR 0006), targeting TOON spec v4.1.
+// Event-based streaming decoder (ADR 0006), targeting TOON spec v4.4.
 //
 // The Rust twin of `packages/toon/src/decode/stream.ts`: consumes a document,
 // produces the six JSON-semantic events, each carrying its 1-based source

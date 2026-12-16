@@ -2,54 +2,136 @@
   "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
   "name": "TOON",
   "scopeName": "source.toon",
-  "patterns": [
-    { "include": "#comment" },
-    { "include": "#array-header" },
-    { "include": "#keyed-tabular-header" },
-    { "include": "#keyed-map-header" },
-    { "include": "#key-value" },
-    { "include": "#list-item" },
-    { "include": "#string" },
-    { "include": "#empty-array" },
-    { "include": "#constant" },
-    { "include": "#number" },
-    { "include": "#delimiter" },
-    { "include": "#unquoted-cell" }
-  ],
+  "patterns": [ { "include": "#comment" }, { "include": "#table" }, { "include": "#line" } ],
   "repository": {
     "comment": {
-      "comment": "TOON v4.1 §5.1 full-line comment. The first character after zero or more leading spaces (U+0020) is `#`; only spaces may precede it, so a tab-indented line is not a comment. Full-line only — a `#` anywhere else on a line is ordinary content. Decoders strip these in a lexical pre-pass; conforming encoder output never emits them.",
+      "comment": "Only spaces can precede a full-line comment in TOON 4.4.",
       "match": "^ *(#.*)$",
-      "captures": {
-        "1": { "name": "comment.line.number-sign.toon" }
-      }
+      "captures": { "1": { "name": "comment.line.number-sign.toon" } }
     },
+    "table": {
+      "comment": "A header with a field list and its rows, split by the header's delimiter. Rows sit deeper than the header, and under a list-item header deeper than the item's fields",
+      "patterns": [
+        {
+          "begin": "^( *)(?:(-)( ) *)?(?=(?:\"(?:[^\"\\\\]|\\\\.)*\"|[^ \\t:\"\\[\\]{}](?:[^:\"\\[\\]{}]*[^ \\t:\"\\[\\]{}])?)?\\[(?:0|[1-9][0-9]*):?\\]\\{.*\\}:)",
+          "beginCaptures": { "2": { "name": "punctuation.definition.list.begin.toon" } },
+          "while": "^(?=\\1\\3\\3 +[^ \\t\\n]| *(?:#|$))",
+          "patterns": [
+            { "include": "#comment" },
+            { "include": "#header" },
+            {
+              "match": "^ +(?:(?:(\"(?:[^\"\\\\]|\\\\.)*\")|([^ \\t:\"\\[\\]{},](?:[^:\"\\[\\]{},]*[^ :\"\\[\\]{},])?))? *(:))?(.*)",
+              "captures": {
+                "1": {
+                  "name": "support.type.property-name.toon",
+                  "patterns": [ { "include": "#string-escapes" } ]
+                },
+                "2": { "name": "support.type.property-name.toon" },
+                "3": { "name": "punctuation.separator.key-value.toon" },
+                "4": { "patterns": [ { "include": "#cells-comma" } ] }
+              }
+            }
+          ]
+        },
+        {
+          "begin": "^( *)(?:(-)( ) *)?(?=(?:\"(?:[^\"\\\\]|\\\\.)*\"|[^ \\t:\"\\[\\]{}](?:[^:\"\\[\\]{}]*[^ \\t:\"\\[\\]{}])?)?\\[(?:0|[1-9][0-9]*):?\\|\\]\\{.*\\}:)",
+          "beginCaptures": { "2": { "name": "punctuation.definition.list.begin.toon" } },
+          "while": "^(?=\\1\\3\\3 +[^ \\t\\n]| *(?:#|$))",
+          "patterns": [
+            { "include": "#comment" },
+            { "include": "#header" },
+            {
+              "match": "^ +(?:(?:(\"(?:[^\"\\\\]|\\\\.)*\")|([^ \\t:\"\\[\\]{}|](?:[^:\"\\[\\]{}|]*[^ :\"\\[\\]{}|])?))? *(:))?(.*)",
+              "captures": {
+                "1": {
+                  "name": "support.type.property-name.toon",
+                  "patterns": [ { "include": "#string-escapes" } ]
+                },
+                "2": { "name": "support.type.property-name.toon" },
+                "3": { "name": "punctuation.separator.key-value.toon" },
+                "4": { "patterns": [ { "include": "#cells-pipe" } ] }
+              }
+            }
+          ]
+        },
+        {
+          "begin": "^( *)(?:(-)( ) *)?(?=(?:\"(?:[^\"\\\\]|\\\\.)*\"|[^ \\t:\"\\[\\]{}](?:[^:\"\\[\\]{}]*[^ \\t:\"\\[\\]{}])?)?\\[(?:0|[1-9][0-9]*):?\\t\\]\\{.*\\}:)",
+          "beginCaptures": { "2": { "name": "punctuation.definition.list.begin.toon" } },
+          "while": "^(?=\\1\\3\\3 +[^ \\t\\n]| *(?:#|$))",
+          "patterns": [
+            { "include": "#comment" },
+            { "include": "#header" },
+            {
+              "match": "^ +(?:(?:(\"(?:[^\"\\\\]|\\\\.)*\")|([^ \\t:\"\\[\\]{}](?:[^:\"\\[\\]{}\\t]*[^ \\t:\"\\[\\]{}])?))? *(:))?(.*)",
+              "captures": {
+                "1": {
+                  "name": "support.type.property-name.toon",
+                  "patterns": [ { "include": "#string-escapes" } ]
+                },
+                "2": { "name": "support.type.property-name.toon" },
+                "3": { "name": "punctuation.separator.key-value.toon" },
+                "4": { "patterns": [ { "include": "#cells-tab" } ] }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "line": {
+      "begin": "^[ \\t]*(?=[^ \\t\\n])",
+      "end": "$",
+      "patterns": [ { "include": "#list-item" }, { "include": "#line-content" } ]
+    },
+    "list-item": {
+      "begin": "\\G(-)(?: +|$)",
+      "beginCaptures": { "1": { "name": "punctuation.definition.list.begin.toon" } },
+      "end": "(?=$)",
+      "patterns": [ { "include": "#line-content" } ]
+    },
+    "line-content": {
+      "patterns": [
+        { "include": "#header" },
+        { "include": "#keyed-map-header" },
+        { "include": "#key-value" },
+        { "include": "#value" }
+      ]
+    },
+    "header": { "patterns": [ { "include": "#keyed-tabular-header" }, { "include": "#array-header" } ] },
     "array-header": {
-      "comment": "TOON v4.1 array or tabular header `key[N]{fields}:` — key optional at root, delimiter symbol optional inside the bracket ([N|], [N<TAB>]), field list optional. Not anchored to line start so it also matches after a `- ` list-item prefix. TOON quoting rules keep `[]{}:` out of unquoted text, so a mid-line match can only be a real header.",
-      "match": "(?:(\"(?:[^\"\\\\]|\\\\.)*\")|([A-Za-z_][A-Za-z0-9_.]*))?(\\[)([0-9]+)?([|;\\t])?(\\])(\\{.*\\})?(:)(?=[ \\t]|$)",
-      "captures": {
-        "1": { "name": "entity.name.tag.key.quoted.toon" },
+      "comment": "Length-bearing array header. Only its active delimiter separates inline values.",
+      "begin": "\\G(?:(\"(?:[^\"\\\\]|\\\\.)*\")|([^ \\t:\"\\[\\]{}](?:[^:\"\\[\\]{}]*[^ \\t:\"\\[\\]{}])?))?(\\[)(0|[1-9][0-9]*)([|\\t])?(\\])(\\{.*\\})?(:)",
+      "beginCaptures": {
+        "1": { "name": "entity.name.tag.key.quoted.toon", "patterns": [ { "include": "#string-escapes" } ] },
         "2": { "name": "entity.name.tag.key.toon" },
         "3": { "name": "punctuation.section.brackets.begin.toon" },
         "4": { "name": "constant.numeric.array-length.toon" },
         "5": { "name": "keyword.operator.delimiter.toon" },
         "6": { "name": "punctuation.section.brackets.end.toon" },
-        "7": { "patterns": [{ "include": "#field-list" }] },
+        "7": { "patterns": [ { "include": "#field-list" } ] },
         "8": { "name": "punctuation.separator.key-value.toon" }
-      }
+      },
+      "end": "$",
+      "patterns": [
+        {
+          "match": "(?<=\\|\\]:)(.+)",
+          "captures": { "1": { "patterns": [ { "include": "#cells-pipe" } ] } }
+        },
+        { "match": "(?<=\\t\\]:)(.+)", "captures": { "1": { "patterns": [ { "include": "#cells-tab" } ] } } },
+        { "match": "(.+)", "captures": { "1": { "patterns": [ { "include": "#cells-comma" } ] } } }
+      ]
     },
     "keyed-tabular-header": {
-      "comment": "TOON v4.1 §9.5 keyed tabular header `key[N:<delim?>]{fields}:` — a colon immediately after the length marks a keyed tabular object (one `entrykey: cells` row per entry). N declares the entry count and the braced field list is REQUIRED. The optional delimiter symbol after the colon selects the active delimiter (`[N:|]` pipe, `[N:<TAB>]` tab); its absence means comma. Key optional so the keyless root form `[N:]{…}:` also matches. Not anchored to line start so it also matches after a `- ` list-item prefix.",
-      "match": "(?:(\"(?:[^\"\\\\]|\\\\.)*\")|([A-Za-z_][A-Za-z0-9_.]*))?(\\[)(0|[1-9][0-9]*)(:)([|\\t])?(\\])(\\{.*\\})(:)(?=[ \\t]*$)",
+      "comment": "The colon after the count marks a keyed table. A field list is required.",
+      "match": "\\G(?:(\"(?:[^\"\\\\]|\\\\.)*\")|([^ \\t:\"\\[\\]{}](?:[^:\"\\[\\]{}]*[^ \\t:\"\\[\\]{}])?))?(\\[)(0|[1-9][0-9]*)(:)([|\\t])?(\\])(\\{.*\\})(:)(?=[ \\t]*$)",
       "captures": {
-        "1": { "name": "entity.name.tag.key.quoted.toon" },
+        "1": { "name": "entity.name.tag.key.quoted.toon", "patterns": [ { "include": "#string-escapes" } ] },
         "2": { "name": "entity.name.tag.key.toon" },
         "3": { "name": "punctuation.section.brackets.begin.toon" },
         "4": { "name": "constant.numeric.array-length.toon" },
         "5": { "name": "keyword.operator.keyed.toon" },
         "6": { "name": "keyword.operator.delimiter.toon" },
         "7": { "name": "punctuation.section.brackets.end.toon" },
-        "8": { "patterns": [{ "include": "#field-list" }] },
+        "8": { "patterns": [ { "include": "#field-list" } ] },
         "9": { "name": "punctuation.separator.key-value.toon" }
       }
     },
@@ -59,15 +141,22 @@
       "captures": {
         "1": { "name": "entity.name.tag.key.quoted.toon" },
         "2": { "name": "entity.name.tag.key.toon" },
-        "3": { "patterns": [{ "include": "#field-list" }] },
+        "3": { "patterns": [ { "include": "#field-list" } ] },
         "4": { "name": "punctuation.separator.key-value.toon" }
       }
     },
     "field-list": {
-      "comment": "Field list between braces. Recursive groups (Extension 1/4: `customer{name,country}`), primitive-list columns (Extension 3: `tags[;]`), fixed-width cells (Extension 4: `values[3|]`), and dotted paths (Extension 5: `issue.number`, `labels.0`) all reduce to these token shapes.",
+      "begin": "\\{",
+      "beginCaptures": { "0": { "name": "punctuation.definition.field-list.begin.toon" } },
+      "end": "\\}",
+      "endCaptures": { "0": { "name": "punctuation.definition.field-list.end.toon" } },
       "patterns": [
-        { "match": "[{}]", "name": "punctuation.section.braces.toon" },
-        { "include": "#string" },
+        { "include": "#field-list" },
+        {
+          "match": "\"(?:[^\"\\\\]|\\\\.)*\"",
+          "name": "variable.parameter.field.quoted.toon",
+          "captures": { "0": { "patterns": [ { "include": "#string-escapes" } ] } }
+        },
         {
           "match": "(\\[)([0-9]*)([|;\\t]?)(\\])",
           "captures": {
@@ -77,27 +166,26 @@
             "4": { "name": "punctuation.section.brackets.end.toon" }
           }
         },
-        { "match": "[A-Za-z_][A-Za-z0-9_.]*", "name": "variable.parameter.field.toon" },
-        { "match": "[,|;\\t]", "name": "punctuation.separator.fields.toon" }
+        { "match": "[,|\\t]", "name": "punctuation.separator.delimiter.toon" },
+        { "match": "[^,|\\t\"{}\\[\\]]+", "name": "variable.parameter.field.toon" }
       ]
     },
     "key-value": {
-      "comment": "`key: value` and bare `key:` (opens a nested object). Also matches keyed-map row lines `mapKey: cells` (Extension 2), whose value region is tokenized per cell.",
-      "begin": "(?:(\"(?:[^\"\\\\]|\\\\.)*\")|([A-Za-z_][A-Za-z0-9_.]*))(:)(?=[ \\t]|$)",
-      "beginCaptures": {
-        "1": { "name": "entity.name.tag.key.quoted.toon" },
+      "match": "\\G(?:(\"(?:[^\"\\\\]|\\\\.)*\")|([^ \\t:\"\\[\\]{}](?:[^:\"\\[\\]{}]*[^ :\"\\[\\]{}])?))?[ ]*(:)(.*)$",
+      "captures": {
+        "1": { "name": "entity.name.tag.key.quoted.toon", "patterns": [ { "include": "#string-escapes" } ] },
         "2": { "name": "entity.name.tag.key.toon" },
-        "3": { "name": "punctuation.separator.key-value.toon" }
-      },
-      "end": "$",
+        "3": { "name": "punctuation.separator.key-value.toon" },
+        "4": { "patterns": [ { "include": "#value" } ] }
+      }
+    },
+    "value": {
+      "comment": "A field value, list-item primitive, or root primitive is one token, delimiters included",
       "patterns": [
         { "include": "#cycle" },
-        { "include": "#string" },
-        { "include": "#empty-array" },
-        { "include": "#constant" },
-        { "include": "#number" },
-        { "include": "#delimiter" },
-        { "include": "#unquoted-cell" }
+        { "include": "#string-quoted" },
+        { "match": "\\[\\](?= *$)", "name": "constant.language.empty-array.toon" },
+        { "include": "#primitive" }
       ]
     },
     "cycle": {
@@ -117,48 +205,54 @@
         "6": { "name": "constant.numeric.repeat-count.toon" }
       }
     },
-    "list-item": {
-      "comment": "Expanded-list item prefix `- `; a bare `-` is an empty object list item.",
-      "match": "^[ \\t]*(-)(?=[ \\t]|$)",
-      "captures": {
-        "1": { "name": "punctuation.definition.list-item.toon" }
-      }
-    },
-    "string": {
-      "comment": "Double-quoted string with the closed v4.1 escape repertoire; any other escape is invalid. Strings never span lines.",
-      "name": "string.quoted.double.toon",
-      "begin": "\"",
-      "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.toon" } },
-      "end": "\"|$",
-      "endCaptures": { "0": { "name": "punctuation.definition.string.end.toon" } },
+    "cells-comma": {
+      "comment": "Inline array values and row cells, split by the active delimiter only; `[]` is a string here",
       "patterns": [
-        { "name": "constant.character.escape.toon", "match": "\\\\(?:[\\\\\"nrt]|u[0-9A-Fa-f]{4})" },
-        { "name": "invalid.illegal.escape.toon", "match": "\\\\." }
+        { "include": "#string-quoted" },
+        { "match": ",", "name": "punctuation.separator.delimiter.toon" },
+        { "match": "[^,\" ][^,]*", "captures": { "0": { "patterns": [ { "include": "#primitive" } ] } } }
       ]
     },
-    "empty-array": {
-      "comment": "The literal empty array `[]`, at root or as a field value (`items: []`).",
-      "match": "(\\[\\])(?=[ \\t]*$)",
-      "captures": { "1": { "name": "constant.language.empty-array.toon" } }
+    "cells-pipe": {
+      "patterns": [
+        { "include": "#string-quoted" },
+        { "match": "\\|", "name": "punctuation.separator.delimiter.toon" },
+        { "match": "[^|\" ][^|]*", "captures": { "0": { "patterns": [ { "include": "#primitive" } ] } } }
+      ]
     },
-    "constant": {
-      "match": "(?<![\\w.\"-])(true|false|null)(?![\\w.-])",
-      "name": "constant.language.toon"
+    "cells-tab": {
+      "patterns": [
+        { "include": "#string-quoted" },
+        { "match": "\\t", "name": "punctuation.separator.delimiter.toon" },
+        { "match": "[^\\t\" ][^\\t]*", "captures": { "0": { "patterns": [ { "include": "#primitive" } ] } } }
+      ]
     },
+    "string-quoted": {
+      "patterns": [
+        { "match": "\"(?:[^\"\\\\]|\\\\.)*\\\\?$", "name": "invalid.illegal.unterminated-string.toon" },
+        {
+          "begin": "\"",
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.toon" } },
+          "end": "\"|$",
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.toon" } },
+          "name": "string.quoted.double.toon",
+          "patterns": [ { "include": "#string-escapes" } ]
+        }
+      ]
+    },
+    "string-escapes": {
+      "patterns": [
+        { "match": "\\\\(?:[\\\\\"nrt]|u[0-9A-Fa-f]{4})", "name": "constant.character.escape.toon" },
+        { "match": "\\\\.?", "name": "invalid.illegal.unrecognized-string-escape.toon" }
+      ]
+    },
+    "primitive": { "patterns": [ { "include": "#constant" }, { "include": "#number" }, { "include": "#unquoted-cell" } ] },
+    "constant": { "match": "(?<![\\w.\"+-])(?:true|false|null)(?= *$)", "name": "constant.language.toon" },
     "number": {
-      "comment": "Canonical decimal plus the exponent forms decoders accept. Leading-zero tokens like `05` are deliberately excluded — they decode as strings.",
-      "match": "(?<![\\w.\"-])-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?(?![\\w.-])",
+      "match": "(?<![\\w.\"+-])-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?(?= *$)",
       "name": "constant.numeric.toon"
     },
-    "delimiter": {
-      "comment": "Cell separators: comma, pipe, tab (the three active delimiters) and `;` (Extension 3 in-cell list sub-delimiter).",
-      "match": "[,|;\\t]",
-      "name": "punctuation.separator.sequence.toon"
-    },
-    "unquoted-cell": {
-      "comment": "Fallback: an unquoted string cell/value. Runs last, so headers, keys, constants and numbers win at the same position.",
-      "match": "[^,|;\\t\\s\"][^,|;\\t]*",
-      "name": "string.unquoted.toon"
-    }
-  }
+    "unquoted-cell": { "match": "[^ ](?:.*[^ ])?", "name": "string.unquoted.toon" }
+  },
+  "comment": "Adapted from toon-format/vscode PR 12 with RedDB extension fields and cycle expressions. See LICENSE-toon-vscode.txt."
 }
