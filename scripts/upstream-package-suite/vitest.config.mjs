@@ -49,8 +49,20 @@ function skipLedgerCases() {
   }
 }
 
+// Keep the upstream assertions and load the same versioned cases as both
+// conformance runners. Only the decode suite imports this adapter.
+const specTransitions = {
+  name: 'toon-spec-transitions',
+  enforce: 'pre',
+  resolveId(source, importer) {
+    if (source === './utils' && importer && relative(upstreamTestRoot, importer) === 'decode.test.ts') {
+      return fileURLToPath(new URL('./fixtures.mjs', import.meta.url))
+    }
+  },
+}
+
 export default defineConfig({
-  plugins: [skipLedgerCases()],
+  plugins: [skipLedgerCases(), specTransitions],
   resolve: {
     alias: [
       { find: /^\.\.\/src\/index(?:\.ts)?$/, replacement: localEntry },

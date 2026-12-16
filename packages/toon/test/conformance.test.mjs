@@ -17,6 +17,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { applySpecTransitions } from '../../../tests/runners/spec-transitions.mjs'
 
 import {
   ToonlEncoder,
@@ -148,10 +149,11 @@ test('official TOON spec fixtures do not regress', () => {
   let executed = 0
 
   for (const category of ['decode', 'encode']) {
-    const fixtures = [
-      ...readFixtures(join(FIXTURE_ROOT, category)),
-      ...readFixtures(join(LOCAL_FIXTURE_ROOT, category)),
-    ]
+    const fixtures = readFixtures(join(FIXTURE_ROOT, category))
+    for (const { file, fixture } of fixtures) {
+      applySpecTransitions(`${category}/${file}`, fixture)
+    }
+    fixtures.push(...readFixtures(join(LOCAL_FIXTURE_ROOT, category)))
     for (const { file, fixture } of fixtures) {
       for (const testCase of fixture.tests) {
         const id = `${category}/${file}::${testCase.name}`

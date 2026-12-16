@@ -19,6 +19,9 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+#[path = "../spec_transitions.rs"]
+mod spec_transitions;
+
 /// Long enough that a loaded CI runner never trips it, short enough that a real
 /// hang is reported as a hang instead of stalling until the harness gives up.
 const PER_FILE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -350,7 +353,8 @@ struct FixtureCase {
 
 fn read_fixture_cases(path: &Path) -> Vec<FixtureCase> {
     let source = fs::read_to_string(path).expect("read fixture");
-    let fixture: Json = serde_json::from_str(&source).expect("fixture is valid JSON");
+    let mut fixture: Json = serde_json::from_str(&source).expect("fixture is valid JSON");
+    spec_transitions::apply(path, &mut fixture);
     fixture
         .get("tests")
         .and_then(Json::as_array)

@@ -113,14 +113,14 @@ test('the v4.1.1 options audit covers every pinned library and CLI option', () =
     ['encode.replacer', 'identical'],
     ['decode.indentSize', 'fixed-here'],
     ['decode.indent', 'fixed-here'],
-    ['decode.strict', 'identical'],
+    ['decode.strict', 'fixed-here'],
     ['cli.output', 'fixed-here'],
     ['cli.encode', 'fixed-here'],
     ['cli.decode', 'fixed-here'],
     ['cli.delimiter', 'identical'],
     ['cli.indent', 'fixed-here'],
     ['cli.stats', 'fixed-here'],
-    ['cli.no-strict', 'identical'],
+    ['cli.no-strict', 'fixed-here'],
     ['cli.verbose', 'fixed-here'],
   ])
 
@@ -133,7 +133,7 @@ test('the v4.1.1 options audit covers every pinned library and CLI option', () =
     )
   }
 
-  assert.match(audit, /All 15 pinned entries are classified: 5 identical, 10 fixed-here, and 0 ledgered divergences\./)
+  assert.match(audit, /Of the 15 pinned entries, 3 are identical, 12 are fixed-here, and 0 are ledgered divergences\./)
   assert.match(audit, /a9e6d97eca931379824f3b6a1ba8fbfbda7d3c53/)
   assert.match(audit, /62f16b369408180f1faf1cba7da1b46d1f336f12/)
   for (const issue of [308, 309, 360, 361, 362]) {

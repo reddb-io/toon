@@ -1,0 +1,4 @@
+✖ Failed to decode TOON at line 2: expected 2 entry row cells, but got 1
+
+  2 |   k: 1
+        ^

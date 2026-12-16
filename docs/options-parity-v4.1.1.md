@@ -53,7 +53,7 @@ Classifications mean:
 | `encode.replacer` | Optional `(key, value, path)` transform after normalization; `undefined` omits descendants, compacts arrays, and cannot omit the root. | Same callback order, path shape, normalization order, omission behavior, and root rule. | `encode_with_replacer` exposes the same behavior separately because a borrowed closure does not fit the copyable options struct. | Not applicable: the pinned upstream CLI does not expose a replacer either. | **identical** — local TypeScript tests mirror upstream replacer cases; Rust uses an idiomatic function boundary without changing semantics. |
 | `decode.indentSize` | Optional number, default `2`, defining spaces per level. | Same default. Require a positive integer before consuming lines, including empty documents. | `DecodeOptions.indent` defaults to `2`. Zero fails before the first read or event. | `--indent` must be positive when reading TOON. | **fixed-here** — applies in both strict and tolerant modes. |
 | `decode.indent` | Deprecated alias for `indentSize`, which takes precedence. | Same precedence and positive integer validation. | `indent` is the native field. | `--indent` is the sole spelling. | **fixed-here** — the same validation applies to both option names. |
-| `decode.strict` | Optional boolean, default `true`; `false` relaxes count, indentation, delimiter-consistency, malformed-header, and duplicate-key validation. | Same default and strict/non-strict outcomes, including last-write-wins duplicates. | Same default and event/tree decoder policy. | `--strict`/`--no-strict` maps directly to Rust. | **identical** — pinned upstream stream tests and the local shared event/conformance fixtures exercise both values. |
+| `decode.strict` | Defaults to `true`. The 4.1.1 reader can discard a keyed row without a separator when set to `false`. | Same default. Both modes validate tabular row widths and keyed separators. | The event and tree decoders apply the same rules. | `--strict` and `--no-strict` map directly to Rust. | **fixed-here** — uses the 4.4 row rules described below. |
 
 The Rust replacer is public as
 [`encode_with_replacer`](../crates/toon/src/lib_parts/encode.rs#L78-L84).
@@ -79,7 +79,7 @@ multi-format contract instead of overloading those flags.
 | `cli.delimiter` | `--delimiter` accepts literal comma, tab, or pipe and affects TOON encode only. | Accepts all three literals plus readable names; affects TOON output only. | **identical** — every upstream invocation has the same wire result; the extra spellings are a compatible superset. |
 | `cli.indent` | `--indent <number>` defaults to `2`. The pinned release uses `parseInt` and allows zero. | The two `toon` binaries require a positive decimal integer for encoding, decoding and checking. Empty values retain the default. | **fixed-here** — reject zero, fractions and trailing text before opening files. |
 | `cli.stats` | `--stats` reports estimated JSON and TOON token counts and savings in encode mode. | `--stats` reports tokenx 1.3.0-compatible estimates to stderr for JSON-to-TOON stdin and file conversions without changing stdout. | **fixed-here** — [#309](https://github.com/reddb-io/toon/issues/309) adds the flag, versioned estimator, and public CLI regression coverage. |
-| `cli.no-strict` | `--no-strict` disables strict decode validation; the positive `--strict` spelling restores it. | Supports both spellings and maps them directly to `DecodeOptions.strict`. | **identical** — defaults and observable recovery behavior match. |
+| `cli.no-strict` | `--no-strict` relaxes validation. `--strict` restores the default. | Both binaries keep declared row counts advisory while checking every row. | **fixed-here** — both reject missing separators and incomplete or overlong rows. |
 | `cli.verbose` | `--verbose` adds stack traces and cause chains to conversion errors. | The TypeScript bin adds the cause chain and JavaScript stack; the Rust bin adds its cause chain because Rust has no equivalent JavaScript stack. | **fixed-here** — [#360](https://github.com/reddb-io/toon/issues/360) and [#361](https://github.com/reddb-io/toon/issues/361) implement the language-appropriate verbose boundary, and [#362](https://github.com/reddb-io/toon/issues/362) pins the upstream-facing behavior. |
 
 The local CLI mapping is executable in
@@ -96,6 +96,22 @@ the pinned CLI uses a separate UTF-8 reader. RedDB follows the later
 for these two cases. The last value keeps the first key's position in
 tolerant JSON output. Both modes reject ill-formed UTF-8, including
 JSON input and validation with `--check`.
+
+## Non-strict rows
+
+The 4.4 reader requires one cell per leaf field and a separator outside
+quotes for each keyed entry. Empty cells can be written as `""`. A missing
+separator used to drop the entire entry in tolerant mode. Recover that row
+from the original document before converting the file again.
+
+While the submodules remain at 4.1.1, the conformance, `tq` and upstream
+package runners use the [shared transition](../tests/corpus/spec-transitions.json)
+from [4.1.1 case 18](../vendor/toon-spec/tests/fixtures/decode/objects-keyed.json)
+to [4.4.0 case 15](https://github.com/toon-format/spec/blob/v4.4.0/tests/fixtures/decode/objects-keyed.json)
+(zero-based). They verify the pinned case, preserve its input and options,
+and require an error. Set `TOON_SPEC_BASELINE=4.1.1` to run the original
+assertion and reproduce this single incompatibility. Remove the transition
+and its loaders when both pins move to 4.4.
 
 ## Names investigated but absent at the pin
 
@@ -119,7 +135,7 @@ denominator. Their authority and status are recorded in the
 
 ## Results and follow-ups
 
-All 15 pinned entries are classified: 5 identical, 10 fixed-here, and 0 ledgered divergences.
+Of the 15 pinned entries, 3 are identical, 12 are fixed-here, and 0 are ledgered divergences.
 No actionable gap remains open.
 
 Issue [#308](https://github.com/reddb-io/toon/issues/308) originally tracked

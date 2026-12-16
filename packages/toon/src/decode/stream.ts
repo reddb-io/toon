@@ -717,7 +717,7 @@ function* emitArray(reader: Reader, header: Line, info: Header, ctx: Ctx): Parse
 
   if (info.inline !== undefined) {
     const values = splitCells(info.inline, info.delimiter, header.number)
-    assertCount(values.length, info.length, header.number, 'inline-form values', ctx)
+    if (ctx.strict) assertCount(values.length, info.length, header.number, 'inline-form values')
     for (const value of values) {
       yield { type: 'primitive', value: parseScalar(value, header.number), line: header.number }
     }
@@ -840,7 +840,7 @@ function* emitTabularRows(reader: Reader, header: Line, info: Header, ctx: Ctx):
     if (rows === 0) reader.spanActive++
     rows++
     const cells = splitCells(line.content, info.delimiter, line.number)
-    assertCount(cells.length, leafCount, line.number, 'row cells', ctx)
+    assertCount(cells.length, leafCount, line.number, 'row cells')
     yield* emitRowObject(fields, cells, { next: 0 }, line.number)
   }
   if (rows > 0) reader.spanActive--
@@ -870,7 +870,7 @@ function* emitRowObject(
   for (const field of fields) {
     yield { type: 'key', key: field.name, line }
     if (field.children === undefined) {
-      const cell = cells[cursor.next++] ?? ''
+      const cell = cells[cursor.next++]
       yield { type: 'primitive', value: parseScalar(cell, line), line }
     } else {
       yield* emitRowObject(field.children, cells, cursor, line)
@@ -896,11 +896,7 @@ function* emitKeyedObject(reader: Reader, header: Line, info: Header, ctx: Ctx):
     if (line === undefined || line.depth <= header.depth) break
     if (line.depth !== entryDepth) throw toonError(line.number, 'over-indented line', { column: line.depth * ctx.indentSize + 1 })
     const colon = findUnquoted(line.content, ':', line.number)
-    if (colon === -1) {
-      if (ctx.strict) throw toonError(line.number, 'expected a keyed entry row')
-      yield* reader.take(ctx)
-      continue
-    }
+    if (colon === -1) throw toonError(line.number, 'expected a keyed entry row')
     yield* reader.take(ctx)
     if (rows === 0) reader.spanActive++
     rows++
@@ -908,7 +904,7 @@ function* emitKeyedObject(reader: Reader, header: Line, info: Header, ctx: Ctx):
     recordKey(seen, key, line.number, ctx)
     yield { type: 'key', key, line: line.number }
     const cells = splitCells(line.content.slice(colon + 1), info.delimiter, line.number)
-    assertCount(cells.length, leafCount, line.number, 'entry row cells', ctx)
+    assertCount(cells.length, leafCount, line.number, 'entry row cells')
     yield* emitRowObject(fields, cells, { next: 0 }, line.number)
   }
   if (rows > 0) reader.spanActive--
@@ -921,8 +917,9 @@ function* emitKeyedObject(reader: Reader, header: Line, info: Header, ctx: Ctx):
 
 // #endregion
 
-function assertCount(got: number, expected: number, line: number, what: string, ctx: Ctx): void {
-  if (ctx.strict && got !== expected) {
+// §14.4 makes declared lengths advisory in tolerant mode. Row widths stay exact.
+function assertCount(got: number, expected: number, line: number, what: string): void {
+  if (got !== expected) {
     throw toonError(line, `expected ${expected} ${what}, but got ${got}`)
   }
 }

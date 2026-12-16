@@ -1,0 +1,23 @@
+[
+  {
+    "file": "decode/objects-keyed.json",
+    "index": 18,
+    "pinned": {
+      "name": "skips an entry-depth line without a colon in non-strict mode",
+      "input": "u[2:]{x}:\n  a: 1\n  boom",
+      "expected": { "u": { "a": { "x": 1 } } },
+      "options": { "strict": false },
+      "specSection": "9.5",
+      "minSpecVersion": "4.1"
+    },
+    "candidate": {
+      "name": "throws on an entry-depth line without a colon in non-strict mode",
+      "input": "u[2:]{x}:\n  a: 1\n  boom",
+      "expected": null,
+      "shouldError": true,
+      "options": { "strict": false },
+      "specSection": "9.5",
+      "minSpecVersion": "4.4"
+    }
+  }
+]

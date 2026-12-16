@@ -1053,7 +1053,7 @@ fn emit_tabular_rows<R: BufRead, S: EventSink>(
         }
         rows += 1;
         let cells = split_stream_cells(&line.content, info.delimiter, line.number);
-        assert_stream_count(cells.len(), leaf_count, line.number, "row cells", ctx)?;
+        assert_row_width(cells.len(), leaf_count, line.number, "row cells")?;
         let mut cursor = 0usize;
         emit_row_object(fields, &cells, &mut cursor, line.number, out)?;
     }
@@ -1097,7 +1097,7 @@ fn emit_row_object<S: EventSink>(
         })?;
         match &field.children {
             None => {
-                let cell = cells.get(*cursor).copied().unwrap_or("");
+                let cell = cells[*cursor];
                 *cursor += 1;
                 out.emit(ToonEvent::Primitive {
                     value: parse_scalar(cell, line)?,
@@ -1145,16 +1145,8 @@ fn emit_keyed_object<R: BufRead, S: EventSink>(
         if line.depth != entry_depth {
             return Err(stream_error(line.number, "over-indented line").with_column(line.depth * ctx.indent_size + 1));
         }
-        let colon = match find_unquoted(&line.content, ':', line.number)? {
-            None => {
-                if ctx.strict {
-                    return Err(stream_error(line.number, "expected a keyed entry row"));
-                }
-                reader.take(ctx)?;
-                continue;
-            }
-            Some(index) => index,
-        };
+        let colon = find_unquoted(&line.content, ':', line.number)?
+            .ok_or_else(|| stream_error(line.number, "expected a keyed entry row"))?;
         reader.take(ctx)?;
         if rows == 0 {
             reader.span_active += 1;
@@ -1167,7 +1159,7 @@ fn emit_keyed_object<R: BufRead, S: EventSink>(
             line: line.number,
         })?;
         let cells = split_stream_cells(&line.content[colon + 1..], info.delimiter, line.number);
-        assert_stream_count(cells.len(), leaf_count, line.number, "entry row cells", ctx)?;
+        assert_row_width(cells.len(), leaf_count, line.number, "entry row cells")?;
         let mut cursor = 0usize;
         emit_row_object(fields, &cells, &mut cursor, line.number, out)?;
     }
@@ -1185,14 +1177,14 @@ fn emit_keyed_object<R: BufRead, S: EventSink>(
 
 // #endregion
 
-fn assert_stream_count(
+// §14.4 makes declared lengths advisory in tolerant mode. Row widths stay exact.
+fn assert_row_width(
     got: usize,
     expected: usize,
     line: usize,
     unit: &'static str,
-    ctx: &StreamCtx,
 ) -> Result<(), ParseError> {
-    if ctx.strict && got != expected {
+    if got != expected {
         return Err(stream_count_error(line, expected, got, unit));
     }
     Ok(())

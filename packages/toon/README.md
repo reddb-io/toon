@@ -12,9 +12,9 @@ that build before publishing. Performance notes and token-efficiency
 measurements live in [`benchmarks/`](../../benchmarks/README.md), not in this
 package README.
 
-For the upstream TOON surface, `@reddb-io/toon` is drop-in compatible with the
-vendored `@toon-format/toon` revision. CI enforces that guarantee by running the
-vendored upstream package unit suite against this package through an
+`@reddb-io/toon` aims to stay drop-in compatible with the vendored
+`@toon-format/toon` revision. The [4.4 recovery changes](../../docs/options-parity-v4.1.1.md#non-strict-rows)
+affect malformed documents. CI runs the vendored upstream package unit suite through an
 import-mapping shim. Upstream-internal cases that cannot express public API
 compatibility are recorded with rationales in the ratcheting
 [`skip-ledger.json`](../../scripts/upstream-package-suite/skip-ledger.json);
@@ -70,7 +70,7 @@ round-trip true
 
 There is one codec. The pre-v4 engine and the `@reddb-io/toon/legacy` subpath that published it are gone; dotted keys are literal keys, and `decode`/`encode` are the whole decode and encode surface.
 
-Strict mode is on by default. It enforces the official TOON error checklist; pass `{ strict: false }` only when you intentionally want the relaxed recovery behaviour of upstream's non-strict mode.
+Strict mode is on by default. With `{ strict: false }` or `--no-strict`, the declared row count is advisory. Each tabular row must still contain exactly one cell per leaf field, and each keyed entry needs a `:` outside quotes. For a two-field row, `1,` keeps an empty second cell. A bare `1` fails because that cell is missing.
 
 ### Experimental Decode Reviver
 

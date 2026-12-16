@@ -33,6 +33,7 @@ The corpus is split by form so a gap is easy to spot:
 - `lexical.json` — BOM, CRLF, trailing spaces, comments, blank lines, dotted/quoted keys (§5, §7, §12).
 - `errors.json` — the §14 strict-mode error checklist, each pinned to its position.
 - `nonstrict.json` — `strict:false` behaviours: LWW duplicate keys, tolerated counts, tab leniency (§12, §14).
+- `row-validation.json` — v4.4 §14.4 requires complete tabular and keyed rows in both modes. The event prefix preserves any fully decoded rows.
 
 Consumed by `packages/toon/test/events.test.mjs` (TS) and
 `tests/runners/rust/toon/event_fixtures.rs` (Rust); CI runs both via
