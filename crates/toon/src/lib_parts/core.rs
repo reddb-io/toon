@@ -44,6 +44,7 @@ pub struct TruncationReport {
     pub complete: bool,
     pub kind: TruncationKind,
     pub line: Option<usize>,
+    /// Absent if there is no declared count or it exceeds `usize::MAX`.
     pub declared: Option<usize>,
     pub actual: Option<usize>,
     pub message: Option<String>,
@@ -145,7 +146,7 @@ struct ParseErrorData {
 /// decoder: `expected 3 tabular rows, but got 2`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CountMismatch {
-    expected: usize,
+    expected: DeclaredLength,
     found: usize,
     unit: &'static str,
 }

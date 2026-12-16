@@ -147,6 +147,16 @@ checks `maxDepth` against the original indentation of each content line and
 preserves source positions when it skips lines made of spaces and tabs.
 Strict mode continues to reject indentation tabs and depth jumps.
 
+### Counts beyond the native integer range
+
+TOON 4.4 §§6, 14.1 and 14.4 leave decimal header counts unbounded.
+The Rust decoder shared by `toon` and `tq` validates every digit and tracks
+unrepresentable counts separately from an exact `usize::MAX`. Tolerant
+decoding reads the actual items. Strict decoding reports a count mismatch.
+An explicit `max_array_length` takes precedence in either mode.
+The Rust event length saturates at `usize::MAX`, while the TypeScript event
+uses a JavaScript number. Compare decoded values for such inputs.
+
 ## Names investigated but absent at the pin
 
 The issue brief named several historical or structural candidates to prevent

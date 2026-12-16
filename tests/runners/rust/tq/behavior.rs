@@ -191,6 +191,34 @@ fn reports_argument_and_input_errors() {
 }
 
 #[test]
+fn oversized_counts_use_observed_items_for_queries_and_output() {
+    let input = "a[99999999999999999999]: 1";
+    let output = run_tq(
+        &["-p", "toon", "--no-strict", "-o", "json", "-c", "."],
+        input,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"{\"a\":[1]}\n");
+    let output = run_tq(&["--no-strict", "-o", "toon", "."], input);
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"a[1]: 1\n");
+    let rows = "r[99999999999999999999]{id}:\n  1\n  2";
+    let output = run_tq(&["--no-strict", "-o", "json", ".r | length"], rows);
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"2\n");
+    assert_error(&["--strict", "."], input, "but got 1");
+    assert_error(
+        &["--no-strict", "."],
+        "a[99999999999999999999x]: 1",
+        "invalid array length",
+    );
+}
+
+#[test]
 fn indent_requires_a_positive_integer_for_toon_input_or_output() {
     let json = r#"{"nested":{"value":1}}"#;
     for (source, target, input) in [

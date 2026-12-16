@@ -430,9 +430,14 @@ fn emit_complex_tabular_rows<R: BufRead, S: EventSink>(
     }
     reader.span_active -= 1;
 
+    // Child-table inference needs a finite outer row count. Only count
+    // buffered rows at this depth, excluding any nested child tables.
+    let len = info.length.exact().unwrap_or_else(|| {
+        lines.iter().filter(|line| line.depth == row_depth).count()
+    });
     let mut index = 0;
     let end_line = emit_stream_structured_rows(
-        info.length,
+        len,
         fields,
         info.delimiter,
         &lines,
@@ -443,9 +448,10 @@ fn emit_complex_tabular_rows<R: BufRead, S: EventSink>(
         true,
         header.number,
     )?;
-    if index != lines.len() && ctx.strict {
+    if index != lines.len() && (ctx.strict || info.length == DeclaredLength::Overflow) {
         return Err(structured_stream_length_error(&lines, index, header.number));
     }
+    check_stream_count(ctx, end_line, info.length, len, "tabular rows", "rows")?;
     out.emit(ToonEvent::EndArray { line: end_line })?;
     Ok(())
 }

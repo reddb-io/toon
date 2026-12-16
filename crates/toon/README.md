@@ -122,6 +122,17 @@ such as model output: total bytes, the length an array header declares, and the
 keys of one object or tabular field list. `0`, the default, means unlimited.
 `decode_reader_with_options` stops reading one byte past `max_input_bytes`.
 
+TOON 4.4 allows a header count with more digits than fit in `usize`.
+With `strict: false`, `a[99999999999999999999]: 1` decodes to `{"a":[1]}`.
+Strict decoding reports `ErrorKind::LengthMismatch`. Any nonzero
+`max_array_length` rejects an out-of-range count as `ErrorKind::InputLimit`
+in either mode. Leading zeros, signs and non-digits still fail syntax checks.
+
+`ToonEvent::StartArray.length` stays a `usize` and saturates at `usize::MAX`.
+Count the items through `EndArray` to obtain the actual length. Never reserve
+storage based on the hint. A strict truncation report leaves `declared` as
+`None` for an unrepresentable count and retains `actual` and the source line.
+
 Every `DecodeError` reports `line()`, a stable `kind()` shared with the
 TypeScript decoder's `kind` (`ErrorKind::Syntax`, `Indentation`,
 `LengthMismatch`, `DuplicateKey`, `DepthLimit`, `InputLimit`, `Io`), the

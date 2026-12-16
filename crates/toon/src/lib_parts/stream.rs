@@ -16,6 +16,8 @@ use std::thread::JoinHandle;
 pub enum ToonEvent {
     StartObject { line: usize },
     EndObject { line: usize },
+    /// The declared count, saturated at `usize::MAX` if it cannot be represented.
+    /// This is a hint only. Count items until `EndArray` and never reserve by this value.
     StartArray { length: usize, line: usize },
     EndArray { line: usize },
     Key { key: String, line: usize },
@@ -85,24 +87,29 @@ impl StreamCtx {
 #[derive(Clone, Copy)]
 struct ArraySpanState {
     line: usize,
-    declared: usize,
+    declared: DeclaredLength,
     actual: usize,
     unit: &'static str,
 }
 
-fn record_array_span(
+fn check_stream_count(
     ctx: &StreamCtx,
     line: usize,
-    declared: usize,
+    declared: DeclaredLength,
     actual: usize,
     unit: &'static str,
-) {
+    span_unit: &'static str,
+) -> Result<(), ParseError> {
+    if !ctx.strict || declared == DeclaredLength::Exact(actual) {
+        return Ok(());
+    }
     ctx.truncation_span.set(Some(ArraySpanState {
         line,
         declared,
         actual,
-        unit,
+        unit: span_unit,
     }));
+    Err(stream_count_error(line, declared, actual, unit))
 }
 
 #[derive(Debug, Clone)]
@@ -158,7 +165,12 @@ fn stream_limit_error(line: usize, message: &'static str, limit: usize) -> Parse
     })
 }
 
-fn stream_count_error(line: usize, expected: usize, found: usize, unit: &'static str) -> ParseError {
+fn stream_count_error(
+    line: usize,
+    expected: DeclaredLength,
+    found: usize,
+    unit: &'static str,
+) -> ParseError {
     ParseError::from(ParseErrorData {
         line,
         message: "array count mismatch",
@@ -195,17 +207,48 @@ struct StreamFieldNode {
 #[derive(Debug, Clone)]
 struct StreamHeader {
     key: Option<String>,
-    length: usize,
+    length: DeclaredLength,
     delimiter: char,
     fields: Option<Vec<StreamFieldNode>>,
     keyed: bool,
     inline: Option<String>,
 }
 
-fn valid_stream_length(segment: &str) -> bool {
-    !segment.is_empty()
-        && segment.chars().all(|c| c.is_ascii_digit())
-        && (segment == "0" || !segment.starts_with('0'))
+/// §6 puts no upper bound on the digit sequence. An unrepresentable
+/// declaration is always unmet, even when the configured limit is usize::MAX.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeclaredLength {
+    Exact(usize),
+    Overflow,
+}
+
+impl DeclaredLength {
+    fn parse(segment: &str, line: usize) -> Result<Self, ParseError> {
+        // Validate the entire token, including any suffix after integer overflow.
+        if segment.is_empty()
+            || (segment.len() > 1 && segment.starts_with('0'))
+            || !segment.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return Err(stream_error(line, "invalid array length"));
+        }
+        Ok(segment.parse::<usize>().map_or(Self::Overflow, Self::Exact))
+    }
+
+    fn exact(self) -> Option<usize> {
+        match self {
+            Self::Exact(value) => Some(value),
+            Self::Overflow => None,
+        }
+    }
+}
+
+impl fmt::Display for DeclaredLength {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exact(value) => write!(f, "{value}"),
+            Self::Overflow => write!(f, "more than {}", usize::MAX),
+        }
+    }
 }
 
 /// §5.2 classifies headers by the first unquoted bracket and colon.
@@ -250,12 +293,7 @@ fn parse_stream_header(content: &str, line: usize) -> Result<Option<StreamHeader
         delimiter = segment.chars().last().unwrap();
         segment = &segment[..segment.len() - 1];
     }
-    if !valid_stream_length(segment) {
-        return Err(stream_error(line, "invalid array length"));
-    }
-    let length: usize = segment
-        .parse()
-        .map_err(|_| stream_error(line, "invalid array length"))?;
+    let length = DeclaredLength::parse(segment, line)?;
 
     let mut rest = &content[close + 1..];
     let mut fields = None;
@@ -607,7 +645,9 @@ fn check_header_limits(
     ctx: &StreamCtx,
 ) -> Result<Option<StreamHeader>, ParseError> {
     if let Some(header) = &header {
-        if ctx.max_array_length != 0 && header.length > ctx.max_array_length {
+        if ctx.max_array_length != 0
+            && header.length.exact().map_or(true, |n| n > ctx.max_array_length)
+        {
             return Err(stream_limit_error(
                 line,
                 ARRAY_LENGTH_EXCEEDED,
@@ -846,7 +886,7 @@ fn emit_array<R: BufRead, S: EventSink>(
     out: &mut S,
 ) -> Result<(), ParseError> {
     out.emit(ToonEvent::StartArray {
-        length: info.length,
+        length: info.length.exact().unwrap_or(usize::MAX),
         line: header.number,
     })?;
 
@@ -860,15 +900,14 @@ fn emit_array<R: BufRead, S: EventSink>(
 
     if let Some(inline) = &info.inline {
         let values = split_stream_cells(inline, info.delimiter);
-        if ctx.strict && values.len() != info.length {
-            record_array_span(ctx, header.number, info.length, values.len(), "items");
-            return Err(stream_count_error(
-                header.number,
-                info.length,
-                values.len(),
-                "inline-form values",
-            ));
-        }
+        check_stream_count(
+            ctx,
+            header.number,
+            info.length,
+            values.len(),
+            "inline-form values",
+            "items",
+        )?;
         for value in values {
             out.emit(ToonEvent::Primitive {
                 value: parse_scalar(value, header.number)?,
@@ -908,10 +947,7 @@ fn emit_array<R: BufRead, S: EventSink>(
     }
 
     let end_line = reader.last_number(header.number);
-    if ctx.strict && items != info.length {
-        record_array_span(ctx, end_line, info.length, items, "rows");
-        return Err(stream_count_error(end_line, info.length, items, "list items"));
-    }
+    check_stream_count(ctx, end_line, info.length, items, "list items", "rows")?;
     out.emit(ToonEvent::EndArray { line: end_line })?;
     Ok(())
 }
@@ -1028,10 +1064,7 @@ fn emit_tabular_rows<R: BufRead, S: EventSink>(
         reader.span_active -= 1;
     }
     let end_line = reader.last_number(header.number);
-    if ctx.strict && rows != info.length {
-        record_array_span(ctx, end_line, info.length, rows, "rows");
-        return Err(stream_count_error(end_line, info.length, rows, "tabular rows"));
-    }
+    check_stream_count(ctx, end_line, info.length, rows, "tabular rows", "rows")?;
     out.emit(ToonEvent::EndArray { line: end_line })?;
     Ok(())
 }
@@ -1127,10 +1160,7 @@ fn emit_keyed_object<R: BufRead, S: EventSink>(
         reader.span_active -= 1;
     }
     let end_line = reader.last_number(header.number);
-    if ctx.strict && rows != info.length {
-        record_array_span(ctx, end_line, info.length, rows, "rows");
-        return Err(stream_count_error(end_line, info.length, rows, "entry rows"));
-    }
+    check_stream_count(ctx, end_line, info.length, rows, "entry rows", "rows")?;
     out.emit(ToonEvent::EndObject { line: end_line })?;
     Ok(())
 }
@@ -1145,7 +1175,7 @@ fn assert_row_width(
     unit: &'static str,
 ) -> Result<(), ParseError> {
     if got != expected {
-        return Err(stream_count_error(line, expected, got, unit));
+        return Err(stream_count_error(line, DeclaredLength::Exact(expected), got, unit));
     }
     Ok(())
 }

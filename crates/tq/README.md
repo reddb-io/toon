@@ -204,6 +204,11 @@ recovery mode. Output is canonical v4.1 unless one of the three local wire
 extension flags below is enabled. Nested field groups and keyed tabular form
 are already canonical v4.1 and are selected automatically for eligible values.
 
+With `--no-strict`, a valid TOON count larger than the platform's integer
+range is advisory. For `a[99999999999999999999]: 1`, the query `.a | length`
+returns `1` and identity output in TOON uses `a[1]: 1`. Strict mode reports
+the count mismatch. Both modes reject malformed counts and incomplete rows.
+
 For example, canonical conversion needs no feature flag:
 
 ```bash

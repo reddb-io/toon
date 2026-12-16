@@ -884,6 +884,91 @@ fn quoted_commas_in_nested_field_names_keep_the_active_delimiter() {
     }
 }
 
+#[test]
+fn oversized_counts_preserve_events_and_distinguish_the_native_boundary() {
+    use reddb_io_toon::{decode_iter_with_options, decode_with_options, ErrorKind, ToonEvent};
+
+    let max = usize::MAX;
+    let larger = (max as u128) + 1;
+    let wire = format!("[{larger}]: 1,2");
+    let tolerant = DecodeOptions {
+        strict: false,
+        ..DecodeOptions::default()
+    };
+    let events = decode_iter_with_options(&wire, &tolerant)
+        .collect::<Result<Vec<_>, _>>()
+        .expect("advisory count");
+    assert_eq!(events[0], ToonEvent::StartArray { length: max, line: 1 });
+    assert_eq!(events[3], ToonEvent::EndArray { line: 1 });
+    assert_eq!(reddb_io_toon::build_value_from_events(&events).to_json_value(), json!([1, 2]));
+
+    for strict in [false, true] {
+        for limit in [1, max] {
+            let options = DecodeOptions {
+                strict,
+                max_array_length: limit,
+                ..DecodeOptions::default()
+            };
+            let input = format!("outer:\n  m[{larger}:]{{v}}:\n    k: 1");
+            let error = decode_with_options(&input, &options).expect_err("above the configured limit");
+            assert_eq!(error.kind(), ErrorKind::InputLimit);
+            assert_eq!(error.limit(), Some(limit));
+            assert_eq!(error.line(), 2);
+            let mut iter = decode_iter_with_options(&wire, &options);
+            assert_eq!(iter.next().unwrap().unwrap_err().kind(), ErrorKind::InputLimit);
+            assert!(iter.next().is_none());
+        }
+    }
+    let exact = format!("[{max}]: 1");
+    let bounded = DecodeOptions { max_array_length: max, ..tolerant };
+    assert_eq!(decode_with_options(&exact, &bounded).unwrap().to_json_value(), json!([1]));
+    assert_eq!(reddb_io_toon::detect_truncation(&exact).declared, Some(max));
+}
+
+#[test]
+fn oversized_counts_use_normal_mismatch_and_truncation_reporting() {
+    use reddb_io_toon::{decode, detect_truncation, ErrorKind, TruncationKind};
+
+    let n = "9".repeat(4096);
+    for (wire, line, actual) in [
+        (format!("a[{n}]: 1"), 1, 1),
+        (format!("[{n}]:"), 1, 0),
+        (format!("[{n}]:\n  - a\n  - b"), 3, 2),
+        (format!("[{n}]{{x}}:\n  1"), 2, 1),
+        (format!("[{n}:]{{x}}:\n  k: 1"), 2, 1),
+        (format!("[{n}]{{p{{x,y}}}}:\n  1,2"), 2, 1),
+    ] {
+        let error = decode(&wire).expect_err("unmet declaration");
+        assert_eq!(error.kind(), ErrorKind::LengthMismatch);
+        assert_eq!(error.line(), line);
+        assert!(error.detail().contains(&format!("but got {actual}")));
+        let report = detect_truncation(&wire);
+        assert_eq!(report.kind, TruncationKind::ArrayLengthMismatch);
+        assert_eq!(report.line, Some(line));
+        assert_eq!(report.declared, None);
+        assert_eq!(report.actual, Some(actual));
+    }
+}
+
+#[test]
+fn oversized_counts_are_advisory_only_for_well_formed_headers() {
+    use reddb_io_toon::{decode_reader_with_options, decode_with_options, ErrorKind};
+
+    let n = "9".repeat(4096);
+    let options = DecodeOptions { strict: false, ..DecodeOptions::default() };
+    let wire = format!("a[{n}]{{p{{x,y}}}}:\n  1,2\n  3,4\nb[{n}]: 5");
+    let value = decode_reader_with_options(io::Cursor::new(wire.as_bytes()), &options).unwrap();
+    assert_eq!(
+        value.to_json_value(),
+        json!({"a":[{"p":{"x":1,"y":2}},{"p":{"x":3,"y":4}}],"b":[5]})
+    );
+    assert!(detect_truncation_with_options(&wire, &options).complete);
+    for bad in [format!("{n}x"), format!("0{n}"), format!("+{n}"), format!("-{n}")] {
+        let error = decode_with_options(&format!("a[{bad}]: 1"), &options).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Syntax);
+    }
+}
+
 /// Limits for untrusted input: total bytes, a declared array length, and the
 /// keys of one object or tabular field list. `0` leaves each unlimited.
 #[test]
