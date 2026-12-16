@@ -106,6 +106,56 @@ million tokens**, in the same currency, to the summary command. Without
 rates, cost stays null. Price per correct answer divides the entire arm's
 spend by its final correct count and stays null if none succeeded.
 
+### Raw versus projected inputs
+
+Use `tq` in release mode for the projection pilot. The plan is an offline
+artifact that a provider adapter can execute. Preparing and scoring a plan
+makes no network or model requests.
+
+```sh
+cargo build --locked -p reddb-io-tq --bin tq --release
+pnpm --filter @reddb-io/toon build
+pnpm benchmark:accuracy:verify
+node benchmarks/accuracy/prepare-projections.mjs plan.json
+node benchmarks/accuracy/score-projections.mjs plan.json rates.json sol.jsonl astra.jsonl
+```
+
+The 17 tasks retain the reading questions, arguments and chronological
+TOONL projections from the paired pilot. Generation and integrity controls
+are separate experiments. Every task runs against raw JSON, raw TOON,
+projected JSON and projected TOON. A fixed filter selects data in the input
+format. An independent query verifies the answer on all four documents
+before inference. These checks never provide an answer to the model.
+The second pass reverses the order. It shares each task ID with the first.
+
+A provider adapter should send just `prompts[0]` for each row, without tools,
+conversation history or the expected answer. Keep the same settings across
+all arms of a model. In each pass finish all first attempts before retrying
+only incorrect answers with `prompts[1]`. Retry eligibility uses the answer
+key, providing a controlled recovery test rather than a deployed retry policy.
+
+For each model, write one JSONL log. The header contains `type: "run"`,
+`id`, `variant`, the plan's `meta.hash` as `plan`, its `revision` and the output
+token `budget`. Each subsequent line captures the plan row's zero-based
+`index`, `id`, `arm`, `pass`, the zero-based `attempt`, the hex SHA-256
+`promptHash`, `raw` text, the `valid` and `correct` booleans from `grade`,
+`ms`, inclusive `input` and `output` tokens, `cached`, `write` and `reasoning`
+subsets, and `reportedUSD` (null when unavailable).
+
+Supply an array of rate objects in USD per million tokens. Each object needs
+`model`, `input`, `output` and `cached`, plus `write` if the provider billed
+cache creation. The scorer counts cached tokens at their own rate and
+includes reasoning once within the output total. Cost per correct task
+includes all attempts, including failed tasks, and is null with no correct
+answers. It is an API price estimate. Provider-reported spend is separate.
+
+Latency adds the measured one-off `tq` process duration to model durations
+per task. The API estimate excludes local execution. For a projection that
+saves money, `breakEvenUSDPerHour` gives the local hourly rate at which the
+estimated saving disappears if all elapsed projection time is billed.
+The descriptive 95% interval resamples task IDs, keeping both passes
+together, with 5,000 paired bootstrap draws and seed 218.
+
 ## Token efficiency
 
 Run:
