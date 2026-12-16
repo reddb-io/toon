@@ -687,10 +687,9 @@ fn expect_stream_end<R: BufRead>(
     reader: &mut StreamReader<R>,
     ctx: &StreamCtx,
 ) -> Result<(), ParseError> {
+    // Even in tolerant mode, success here would discard the unread tail.
     if let Some(trailing) = reader.peek(ctx)? {
-        if ctx.strict {
-            return Err(stream_error(trailing.number, "expected end of document"));
-        }
+        return Err(stream_error(trailing.number, "expected end of document"));
     }
     Ok(())
 }

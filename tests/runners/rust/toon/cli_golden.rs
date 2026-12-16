@@ -178,6 +178,30 @@ fn valid_utf8_survives_a_split_code_point_and_literal_replacement_character() {
 }
 
 #[test]
+fn tolerant_decode_and_check_reject_content_after_the_root() {
+    let workspace = TempWorkspace::empty("trailing-content");
+    for root in ["[]", "[2]: 1,2"] {
+        // Place a malformed byte beyond the first read. The trailing line
+        // itself must be an error before the decoder can discard the rest.
+        let mut input = format!("{root}\njunk: 3\n{}", " ".repeat(16384)).into_bytes();
+        input.push(0xff);
+        fs::write(workspace.path().join("input.toon"), input).unwrap();
+        for check in [false, true] {
+            let mut args = vec!["input.toon".to_owned(), "--no-strict".to_owned()];
+            if check {
+                args.push("--check".to_owned());
+            }
+            let run = run_toon_in(&args, "", workspace.path());
+            assert_eq!(run.status.code(), Some(1));
+            assert!(
+                String::from_utf8_lossy(&run.stderr).contains("line 2: expected end of document")
+            );
+            assert!(run.stdout.is_empty());
+        }
+    }
+}
+
+#[test]
 fn late_invalid_utf8_preserves_existing_output_after_a_write_batch() {
     let workspace = TempWorkspace::empty("late-invalid-utf8");
     let cwd = workspace.path();

@@ -459,11 +459,6 @@ class Reader {
   lastNumber(fallback: number): number {
     return this.previous === undefined ? fallback : this.previous.number
   }
-
-  stop(): void {
-    this.lines.length = 0
-    this.ended = true
-  }
 }
 
 function isKeyValueContent(content: string, line: number): boolean {
@@ -542,7 +537,7 @@ function* parseEvents(ctx: Ctx): ParserGenerator {
     yield* reader.take(ctx)
     yield { type: 'startArray', length: 0, line: first.number }
     yield { type: 'endArray', line: first.number }
-    yield* expectEndOfDocument(reader, ctx)
+    yield* expectEndOfDocument(reader)
     return
   }
 
@@ -566,7 +561,7 @@ function* parseEvents(ctx: Ctx): ParserGenerator {
     } else {
       yield* emitArray(reader, first, header, ctx)
     }
-    yield* expectEndOfDocument(reader, ctx)
+    yield* expectEndOfDocument(reader)
     return
   }
 
@@ -585,15 +580,15 @@ function* parseEvents(ctx: Ctx): ParserGenerator {
   }
 
   yield* emitObject(reader, 0, first.number, ctx)
-  yield* expectEndOfDocument(reader, ctx)
+  yield* expectEndOfDocument(reader)
 }
 
-function* expectEndOfDocument(reader: Reader, ctx: Ctx): ParserGenerator {
+// Even in tolerant mode, returning success here would discard the unread tail.
+function* expectEndOfDocument(reader: Reader): ParserGenerator {
   const trailing = yield* reader.peek()
-  if (trailing !== undefined && ctx.strict) {
+  if (trailing !== undefined) {
     throw toonError(trailing.number, 'expected end of document')
   }
-  reader.stop()
 }
 
 // #region Objects (§8)

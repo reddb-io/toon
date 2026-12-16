@@ -262,6 +262,18 @@ test('UTF-8 split between chunks and a literal replacement character survive', a
   assert.equal(late.stdout, '')
 })
 
+test('tolerant decode and check reject content after the root before skipping unread bytes', async () => {
+  for (const root of ['[]', '[2]: 1,2']) {
+    const stdin = [Buffer.from(`${root}\njunk: 3\n`), Buffer.from([0xff])]
+    for (const flags of [[], ['--check']]) {
+      const run = await runCliInProcess(['-d', '--no-strict', ...flags], { stdin })
+      assert.equal(run.exitCode, 1)
+      assert.match(run.stderr, /line 2: expected end of document/)
+      assert.equal(run.stdout, '')
+    }
+  }
+})
+
 test('late invalid UTF-8 leaves an existing file intact after a write batch', async () => {
   const rows = ('  1,' + 'x'.repeat(1024) + '\n').repeat(100)
   const input = Buffer.concat([Buffer.from(`[101]{id,text}:\n${rows}  2,`), Buffer.from([0xf0, 0x9f])])

@@ -396,10 +396,6 @@ class Reader {
     lastNumber(fallback) {
         return this.previous === undefined ? fallback : this.previous.number;
     }
-    stop() {
-        this.lines.length = 0;
-        this.ended = true;
-    }
 }
 function isKeyValueContent(content, line) {
     return findUnquoted(content, ':', line) !== -1;
@@ -475,7 +471,7 @@ function* parseEvents(ctx) {
         yield* reader.take(ctx);
         yield { type: 'startArray', length: 0, line: first.number };
         yield { type: 'endArray', line: first.number };
-        yield* expectEndOfDocument(reader, ctx);
+        yield* expectEndOfDocument(reader);
         return;
     }
     let header = null;
@@ -500,7 +496,7 @@ function* parseEvents(ctx) {
         else {
             yield* emitArray(reader, first, header, ctx);
         }
-        yield* expectEndOfDocument(reader, ctx);
+        yield* expectEndOfDocument(reader);
         return;
     }
     if ((header === null || headerFailed) &&
@@ -515,14 +511,14 @@ function* parseEvents(ctx) {
         return;
     }
     yield* emitObject(reader, 0, first.number, ctx);
-    yield* expectEndOfDocument(reader, ctx);
+    yield* expectEndOfDocument(reader);
 }
-function* expectEndOfDocument(reader, ctx) {
+// Even in tolerant mode, returning success here would discard the unread tail.
+function* expectEndOfDocument(reader) {
     const trailing = yield* reader.peek();
-    if (trailing !== undefined && ctx.strict) {
+    if (trailing !== undefined) {
         throw toonError(trailing.number, 'expected end of document');
     }
-    reader.stop();
 }
 // #region Objects (§8)
 function* emitObject(reader, depth, startLine, ctx) {
