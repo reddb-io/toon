@@ -74,6 +74,8 @@ Strict mode is on by default. With `{ strict: false }` or `--no-strict`, the dec
 
 Both modes require valid headers. An unquoted `[` before the first unquoted `:` starts a header. Quote a literal key such as `"foo[2]extra": a,b` when migrating older files. A standalone `items[2]` is a string, and the brackets in `label: items[2]` belong to the value. Use the declared delimiter at every level of a tabular header, for example `items[1|]{id|pos{x|y}}:`.
 
+In TOON, only a quote at the start of a token introduces a string that must close and unescape. Embedded quotes remain part of the text and shield punctuation up to the next unescaped quote or end of line. For example, `k[2]: a"b,c",d` has two values, `a"b,c"` and `d`. Only ordinary spaces (U+0020) are trimmed around tokens. Tabs and nonbreaking spaces in names are significant. TOONL v0.1 and v0.2 retain their 4.1 rules.
+
 ### Experimental Decode Reviver
 
 `decode` and `decodeFromLines` accept an experimental `reviver` option. This

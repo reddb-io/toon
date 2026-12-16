@@ -125,6 +125,18 @@ reference decoder. The runners verify each pinned case and preserve its
 input and options. Set `TOON_SPEC_BASELINE=4.1.1` to replay the original
 assertions. Remove the transitions and loaders when both pins move to 4.4.
 
+### Literal tokens and the differential test
+
+The 4.4 decoder treats quotes inside a bare token as literal content. They
+protect delimiters until the next unescaped quote or the line boundary.
+Removing the opening quote of a quoted key can therefore produce a valid
+scalar. The differential test compares mutated inputs with the exact
+`@toon-format/toon@4.4.0` development dependency. The vendored 4.1.1
+encoder and its own round-trip decoder remain paired. Set
+`TOON_SPEC_BASELINE=4.1.1` to reproduce the old mutation comparison.
+Once both submodules move to 4.4, use the vendored decoder for mutations
+again and remove the temporary development dependency.
+
 ## Names investigated but absent at the pin
 
 The issue brief named several historical or structural candidates to prevent

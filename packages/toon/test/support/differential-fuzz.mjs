@@ -157,7 +157,7 @@ function findDivergence(value, implementations, ledgerEntries = []) {
 
     for (const candidate of mutations(localWire)) {
       const local = outcome(implementations.local.decode, candidate.wire)
-      const upstream = outcome(implementations.upstream.decode, candidate.wire)
+      const upstream = outcome(implementations.upstream.decodeMutation, candidate.wire)
       if (!isDeepStrictEqual(local, upstream)) {
         const divergence = {
           direction: 'decode-mutation',
@@ -264,7 +264,7 @@ function readAndVerifyLedger(implementations) {
       delimiter: entry.probe.delimiter,
       mutated: candidate.wire,
       local: outcome(implementations.local.decode, candidate.wire),
-      upstream: outcome(implementations.upstream.decode, candidate.wire),
+      upstream: outcome(implementations.upstream.decodeMutation, candidate.wire),
     }
     if (!matchesLedger(divergence, entry) || isDeepStrictEqual(divergence.local, divergence.upstream)) {
       throw new Error(`stale differential ledger entry must be removed: ${entry.id}`)

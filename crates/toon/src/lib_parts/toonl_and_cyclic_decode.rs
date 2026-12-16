@@ -107,7 +107,7 @@ impl ToonlEncoder {
             .iter()
             .map(|cell| {
                 let cell = cell.as_ref();
-                parse_scalar(cell, 0).map_err(ToonlError::from_parse_error)?;
+                parse_toonl_scalar(cell, 0).map_err(ToonlError::from_parse_error)?;
                 Ok(cell.to_owned())
             })
             .collect::<Result<Vec<_>, _>>()?;

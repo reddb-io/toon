@@ -158,11 +158,11 @@ fn non_strict_mode_requires_quotes_for_a_literal_bracketed_list_item_key() {
 }
 
 #[test]
-fn rejects_a_literal_control_character_inside_a_quoted_string() {
-    assert_eq!(
-        error("v: \"a\u{0001}b\"\n"),
-        "line 1: invalid quoted string"
-    );
+fn quoted_controls_decode_literally_and_reencode_as_escapes() {
+    let value = Value::parse_toon("v: \"a\u{0001}b\"\n").expect("literal control");
+    assert_eq!(value.to_json_value(), json!({"v": "a\u{0001}b"}));
+    assert_eq!(value.to_canonical_toon(), "v: \"a\\u0001b\"");
+    assert_eq!(json_of("v: mid\"quote"), json!({"v": "mid\"quote"}));
 }
 
 #[test]

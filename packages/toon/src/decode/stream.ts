@@ -15,7 +15,7 @@
 
 import type { ToonEvent } from '../events.js'
 import { ToonDecodeError, ToonError, toonError } from '../errors.js'
-import { findUnquoted, parseKey, parseScalar, trimSpaces, unterminatedString } from '../lexical.js'
+import { findUnquoted, isKeyValueContent, isTabularRow, parseQuotedString, parseScalar, splitCells, trimSpaces } from '../lexical.js'
 import { DEFAULT_MAX_DEPTH } from '../constants.js'
 import { resolveIndentSize } from '../indent.js'
 import {
@@ -180,9 +180,9 @@ const LENGTH_RE = /^(0|[1-9]\d*)$/
 /** §5.2 classifies headers by the first unquoted bracket and colon.
  * Once recognized, a malformed header is an error in either mode. */
 function parseHeader(content: string, line: number): Header | null {
-  const bracket = findUnquoted(content, '[', line)
+  const bracket = findUnquoted(content, '[')
   if (bracket === -1) return null
-  const colon = findUnquoted(content, ':', line)
+  const colon = findUnquoted(content, ':')
   if (colon === -1 || colon < bracket) return null
 
   const keyText = content.slice(0, bracket)
@@ -227,7 +227,7 @@ function parseHeader(content: string, line: number): Header | null {
   if ((fields !== undefined || keyed) && inlineContent !== '') {
     throw toonError(line, 'unexpected content after fields-bearing header colon')
   }
-  const key = keyText === '' ? undefined : (parseKey(keyText, line)[0] as string)
+  const key = keyText === '' ? undefined : decodeKey(keyText, line)
   return {
     key,
     length,
@@ -311,19 +311,18 @@ function parseFieldEntry(
 ): FieldNode {
   const trimmed = trimSpaces(chunk)
   if (trimmed === '') throw toonError(line, 'empty field entry in header')
-  const suffixStart = trimmed.startsWith('"') ? closingQuoteIndex(trimmed, line) + 1 : 0
-  const brace = trimmed.indexOf('{', suffixStart)
-  const bracket = trimmed.indexOf('[', suffixStart)
+  const brace = findUnquoted(trimmed, '{')
+  const bracket = findUnquoted(trimmed, '[')
   const marker = brace === -1 ? bracket : bracket === -1 ? brace : Math.min(brace, bracket)
   if (marker === -1) {
-    return { name: parseKey(trimmed, line)[0] as string }
+    return { name: decodeKey(trimmed, line) }
   }
 
   if (marker === 0) throw toonError(line, 'missing field name before group')
   if (/[ \t]/.test(trimmed[marker - 1])) {
     throw toonError(line, 'whitespace between field name and group')
   }
-  const name = parseKey(trimmed.slice(0, marker), line)[0] as string
+  const name = decodeKey(trimmed.slice(0, marker), line)
   if (marker === bracket) {
     const close = trimmed.indexOf(']', bracket)
     if (close === -1 || close !== trimmed.length - 1) throw toonError(line, 'invalid array header')
@@ -355,14 +354,6 @@ function parseFieldEntry(
   return { name, children }
 }
 
-function closingQuoteIndex(text: string, line: number): number {
-  for (let i = 1; i < text.length; i++) {
-    if (text[i] === '\\') i++
-    else if (text[i] === '"') return i
-  }
-  throw unterminatedString(line)
-}
-
 function countLeaves(fields: FieldNode[]): number {
   let count = 0
   for (const field of fields) {
@@ -382,33 +373,6 @@ function assertNoDuplicateFields(fields: FieldNode[], line: number, ctx: Ctx): v
 }
 
 // #endregion
-
-/**
- * Splits on the active delimiter, quote-aware, preserving empty tokens and
- * trimming exactly U+0020 around each token (§11.2). Content that trims to
- * nothing is zero cells.
- */
-function splitCells(content: string, delimiter: string, line: number): string[] {
-  if (trimSpaces(content) === '') return []
-  const cells: string[] = []
-  let start = 0
-  let inQuotes = false
-  for (let i = 0; i < content.length; i++) {
-    const ch = content[i]
-    if (inQuotes) {
-      if (ch === '\\') i++
-      else if (ch === '"') inQuotes = false
-      continue
-    }
-    if (ch === '"') inQuotes = true
-    else if (ch === delimiter) {
-      cells.push(trimSpaces(content.slice(start, i)))
-      start = i + 1
-    }
-  }
-  cells.push(trimSpaces(content.slice(start)))
-  return cells
-}
 
 const NEED_LINE = Symbol('need line')
 const MAX_CLASSIFIED_LOOKAHEAD = 2
@@ -450,18 +414,9 @@ class Reader {
   }
 }
 
-function isKeyValueContent(content: string, line: number): boolean {
-  return findUnquoted(content, ':', line) !== -1
-}
-
 /** §7.4: decoders accept any token as a key; quoted keys unescape per §7.1. */
 function decodeKey(token: string, line: number): string {
-  try {
-    return parseKey(token, line)[0] as string
-  } catch (error) {
-    if (token.startsWith('"')) throw error
-    return token
-  }
+  return token.startsWith('"') ? parseQuotedString(token, line) : token
 }
 
 function decodeContext(options?: DecodeStreamOptions): Ctx {
@@ -614,7 +569,7 @@ function* emitEntry(
     return
   }
 
-  const colon = findUnquoted(content, ':', line.number)
+  const colon = findUnquoted(content, ':')
   if (colon === -1) throw toonError(line.number, 'missing colon after key')
   const key = decodeKey(trimSpaces(content.slice(0, colon)), line.number)
   const rest = trimSpaces(content.slice(colon + 1))
@@ -687,7 +642,7 @@ function* emitArray(reader: Reader, header: Line, info: Header, ctx: Ctx): Parse
   }
 
   if (info.inline !== undefined) {
-    const values = splitCells(info.inline, info.delimiter, header.number)
+    const values = splitCells(info.inline, info.delimiter)
     if (ctx.strict) assertCount(values.length, info.length, header.number, 'inline-form values')
     for (const value of values) {
       yield { type: 'primitive', value: parseScalar(value, header.number), line: header.number }
@@ -792,11 +747,11 @@ function* emitTabularRows(reader: Reader, header: Line, info: Header, ctx: Ctx):
     const line = yield* reader.peek()
     if (line === undefined || line.depth <= header.depth) break
     if (line.depth !== rowDepth) throw toonError(line.number, 'over-indented line', { column: line.depth * ctx.indentSize + 1 })
-    if (!isRowLine(line.content, info.delimiter, line.number)) break
+    if (!isTabularRow(line.content, info.delimiter)) break
     yield* reader.take(ctx)
     if (rows === 0) reader.spanActive++
     rows++
-    const cells = splitCells(line.content, info.delimiter, line.number)
+    const cells = splitCells(line.content, info.delimiter)
     assertCount(cells.length, leafCount, line.number, 'row cells')
     yield* emitRowObject(fields, cells, { next: 0 }, line.number)
   }
@@ -806,15 +761,6 @@ function* emitTabularRows(reader: Reader, header: Line, info: Header, ctx: Ctx):
     throw toonError(endLine, `expected ${info.length} tabular rows, but got ${rows}`)
   }
   yield { type: 'endArray', line: endLine }
-}
-
-/** Row/key-value disambiguation at row depth (§9.3). */
-function isRowLine(content: string, delimiter: string, line: number): boolean {
-  const colon = findUnquoted(content, ':', line)
-  if (colon === -1) return true
-  const delim = findUnquoted(content, delimiter, line)
-  if (delim === -1) return false
-  return delim < colon
 }
 
 function* emitRowObject(
@@ -852,7 +798,7 @@ function* emitKeyedObject(reader: Reader, header: Line, info: Header, ctx: Ctx):
     const line = yield* reader.peek()
     if (line === undefined || line.depth <= header.depth) break
     if (line.depth !== entryDepth) throw toonError(line.number, 'over-indented line', { column: line.depth * ctx.indentSize + 1 })
-    const colon = findUnquoted(line.content, ':', line.number)
+    const colon = findUnquoted(line.content, ':')
     if (colon === -1) throw toonError(line.number, 'expected a keyed entry row')
     yield* reader.take(ctx)
     if (rows === 0) reader.spanActive++
@@ -860,7 +806,7 @@ function* emitKeyedObject(reader: Reader, header: Line, info: Header, ctx: Ctx):
     const key = decodeKey(trimSpaces(line.content.slice(0, colon)), line.number)
     recordKey(seen, key, line.number, ctx)
     yield { type: 'key', key, line: line.number }
-    const cells = splitCells(line.content.slice(colon + 1), info.delimiter, line.number)
+    const cells = splitCells(line.content.slice(colon + 1), info.delimiter)
     assertCount(cells.length, leafCount, line.number, 'entry row cells')
     yield* emitRowObject(fields, cells, { next: 0 }, line.number)
   }

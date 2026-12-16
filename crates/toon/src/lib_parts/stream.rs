@@ -196,11 +196,11 @@ fn valid_stream_length(segment: &str) -> bool {
 /// §5.2 classifies headers by the first unquoted bracket and colon.
 /// Once recognized, a malformed header is an error in either mode.
 fn parse_stream_header(content: &str, line: usize) -> Result<Option<StreamHeader>, ParseError> {
-    let bracket = match find_unquoted(content, '[', line)? {
+    let bracket = match find_unquoted(content, '[') {
         Some(index) => index,
         None => return Ok(None),
     };
-    match find_unquoted(content, ':', line)? {
+    match find_unquoted(content, ':') {
         Some(colon) if bracket < colon => {}
         _ => return Ok(None),
     }
@@ -265,7 +265,7 @@ fn parse_stream_header(content: &str, line: usize) -> Result<Option<StreamHeader
     let key = if key_text.is_empty() {
         None
     } else {
-        Some(parse_key(key_text, line)?.0)
+        Some(decode_stream_key(key_text, line)?)
     };
     Ok(Some(StreamHeader {
         key,
@@ -315,19 +315,22 @@ fn match_stream_brace(text: &str, line: usize) -> Result<usize, ParseError> {
     Err(stream_error(line, "malformed tabular header fields"))
 }
 
-/// Byte index just past the closing quote of a leading quoted token.
-fn stream_closing_quote(text: &str, line: usize) -> Result<usize, ParseError> {
-    let mut skip_next = false;
-    for (i, ch) in text.char_indices().skip(1) {
-        if skip_next {
-            skip_next = false;
-            continue;
+/// Preserve first-line error ordering for incomplete quoted object values.
+fn check_stream_value_quote(text: &str, line: usize) -> Result<(), ParseError> {
+    let token = text.trim_start_matches(' ').as_bytes();
+    if token.first() != Some(&b'"') {
+        return Ok(());
+    }
+    let mut i = 1;
+    while i < token.len() {
+        let Some(offset) = memchr::memchr2(b'"', b'\\', &token[i..]) else {
+            break;
+        };
+        i += offset;
+        if token[i] == b'"' {
+            return Ok(());
         }
-        match ch {
-            '\\' => skip_next = true,
-            '"' => return Ok(i + ch.len_utf8()),
-            _ => {}
-        }
+        i += 2;
     }
     Err(unterminated_string(line))
 }
@@ -365,7 +368,7 @@ fn assert_no_duplicate_stream_fields(
 /// Splits on the active delimiter, quote-aware, preserving empty tokens and
 /// trimming exactly U+0020 around each token (§11.2). Content that trims to
 /// nothing is zero cells.
-fn split_stream_cells(content: &str, delimiter: char, _line: usize) -> Vec<&str> {
+fn split_stream_cells(content: &str, delimiter: char) -> Vec<&str> {
     if trim_u0020(content).is_empty() {
         return Vec::new();
     }
@@ -533,20 +536,19 @@ impl<R: BufRead> StreamReader<R> {
 }
 
 fn is_stream_key_value(content: &str, line: usize) -> Result<bool, ParseError> {
-    Ok(find_unquoted(content, ':', line)?.is_some())
+    let Some(colon) = find_unquoted(content, ':') else {
+        return Ok(false);
+    };
+    check_stream_value_quote(&content[colon + 1..], line)?;
+    Ok(true)
 }
 
 /// §7.4: decoders accept any token as a key; quoted keys unescape per §7.1.
 fn decode_stream_key(token: &str, line: usize) -> Result<String, ParseError> {
-    match parse_key(token, line) {
-        Ok((key, _)) => Ok(key),
-        Err(error) => {
-            if token.starts_with('"') {
-                Err(error)
-            } else {
-                Ok(token.to_owned())
-            }
-        }
+    if token.starts_with('"') {
+        parse_quoted_string(token, line)
+    } else {
+        Ok(token.to_owned())
     }
 }
 
@@ -767,7 +769,7 @@ fn emit_entry<R: BufRead, S: EventSink>(
         return Ok(());
     }
 
-    let colon = find_unquoted(content, ':', line.number)?
+    let colon = find_unquoted(content, ':')
         .ok_or_else(|| stream_error(line.number, "missing colon after key"))?;
     let key = decode_stream_key(trim_u0020(&content[..colon]), line.number)?;
     let rest = trim_u0020(&content[colon + 1..]);
@@ -831,7 +833,7 @@ fn emit_array<R: BufRead, S: EventSink>(
     }
 
     if let Some(inline) = &info.inline {
-        let values = split_stream_cells(inline, info.delimiter, header.number);
+        let values = split_stream_cells(inline, info.delimiter);
         if ctx.strict && values.len() != info.length {
             record_array_span(ctx, header.number, info.length, values.len(), "items");
             return Err(stream_count_error(
@@ -988,7 +990,7 @@ fn emit_tabular_rows<R: BufRead, S: EventSink>(
         if line.depth != row_depth {
             return Err(stream_error(line.number, "over-indented line").with_column(line.depth * ctx.indent_size + 1));
         }
-        if !is_stream_row(&line.content, info.delimiter, line.number)? {
+        if !is_stream_row(&line.content, info.delimiter) {
             break;
         }
         reader.take(ctx)?;
@@ -996,7 +998,7 @@ fn emit_tabular_rows<R: BufRead, S: EventSink>(
             reader.span_active += 1;
         }
         rows += 1;
-        let cells = split_stream_cells(&line.content, info.delimiter, line.number);
+        let cells = split_stream_cells(&line.content, info.delimiter);
         assert_row_width(cells.len(), leaf_count, line.number, "row cells")?;
         let mut cursor = 0usize;
         emit_row_object(fields, &cells, &mut cursor, line.number, out)?;
@@ -1014,16 +1016,11 @@ fn emit_tabular_rows<R: BufRead, S: EventSink>(
 }
 
 /// Row/key-value disambiguation at row depth (§9.3).
-fn is_stream_row(content: &str, delimiter: char, line: usize) -> Result<bool, ParseError> {
-    let colon = find_unquoted(content, ':', line)?;
-    let colon = match colon {
-        None => return Ok(true),
-        Some(index) => index,
+fn is_stream_row(content: &str, delimiter: char) -> bool {
+    let Some(colon) = find_unquoted(content, ':') else {
+        return true;
     };
-    match find_unquoted(content, delimiter, line)? {
-        None => Ok(false),
-        Some(delim) => Ok(delim < colon),
-    }
+    find_unquoted(content, delimiter).is_some_and(|index| index < colon)
 }
 
 fn emit_row_object<S: EventSink>(
@@ -1089,7 +1086,7 @@ fn emit_keyed_object<R: BufRead, S: EventSink>(
         if line.depth != entry_depth {
             return Err(stream_error(line.number, "over-indented line").with_column(line.depth * ctx.indent_size + 1));
         }
-        let colon = find_unquoted(&line.content, ':', line.number)?
+        let colon = find_unquoted(&line.content, ':')
             .ok_or_else(|| stream_error(line.number, "expected a keyed entry row"))?;
         reader.take(ctx)?;
         if rows == 0 {
@@ -1102,7 +1099,7 @@ fn emit_keyed_object<R: BufRead, S: EventSink>(
             key,
             line: line.number,
         })?;
-        let cells = split_stream_cells(&line.content[colon + 1..], info.delimiter, line.number);
+        let cells = split_stream_cells(&line.content[colon + 1..], info.delimiter);
         assert_row_width(cells.len(), leaf_count, line.number, "entry row cells")?;
         let mut cursor = 0usize;
         emit_row_object(fields, &cells, &mut cursor, line.number, out)?;

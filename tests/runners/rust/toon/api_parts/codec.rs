@@ -498,7 +498,7 @@ fn rejects_the_strict_mode_error_checklist() {
         ("v: \"a\\", "unterminated string: missing closing quote"),
         ("\"unterminated", "unterminated string: missing closing quote"),
         ("v: \"a\" trailing", "invalid quoted string"),
-        ("v: mid\"quote", "unterminated string: missing closing quote"),
+        ("v: \"open", "unterminated string: missing closing quote"),
         ("v: \"a\nb\"", "unterminated string: missing closing quote"),
         ("\"a\"b: 1", "invalid quoted string"),
     ];

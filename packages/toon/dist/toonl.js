@@ -7,7 +7,7 @@
 import { ToonlCursorInvalidationError, asToonlError, toonlError } from './errors.js';
 import { decodeValue } from './decode/build.js';
 import { encode } from './encode/serialize.js';
-import { DOCUMENT_DELIMITER, canonicalKey, isPrimitive, parseKey, parseScalar, primitiveText, setKey, splitDelimited, splitLines, } from './lexical.js';
+import { DOCUMENT_DELIMITER, canonicalKey, isPrimitive, parseToonlKey, parseToonlScalar, primitiveText, setKey, splitDelimited, splitLines, } from './lexical.js';
 const DELIMITERS = [DOCUMENT_DELIMITER, '|', '\t'];
 const CURSOR_ANCHOR_LIMIT = 64;
 const TAGGED_LANE_LIMIT = 8;
@@ -93,7 +93,7 @@ function parseHeaderLine(line, lineNumber) {
     const fieldText = suffix.slice(1, -2);
     let fields;
     try {
-        fields = splitDelimited(fieldText, delimiter, lineNumber).map((field) => parseKey(field, lineNumber)[0]);
+        fields = splitDelimited(fieldText, delimiter, lineNumber).map((field) => parseToonlKey(field, lineNumber));
     }
     catch (error) {
         throw asToonlError(error);
@@ -125,7 +125,7 @@ function parseRow(line, delimiter, expectedCells, lineNumber) {
     }
     for (const cell of cells) {
         try {
-            parseScalar(cell, lineNumber);
+            parseToonlScalar(cell, lineNumber);
         }
         catch (error) {
             throw asToonlError(error);
@@ -138,7 +138,7 @@ function rowRecord(fields, cells, lineNumber) {
     const record = {};
     fields.forEach((field, index) => {
         try {
-            setKey(record, field, parseScalar(cells[index], lineNumber));
+            setKey(record, field, parseToonlScalar(cells[index], lineNumber));
         }
         catch (error) {
             throw asToonlError(error);
@@ -775,8 +775,7 @@ function normalizeHeaderFields(fields) {
     return fields.map((field) => {
         let name;
         try {
-            ;
-            [name] = parseKey(String(field), 0);
+            name = parseToonlKey(String(field), 0);
         }
         catch (error) {
             throw asToonlError(error);
@@ -869,7 +868,7 @@ export class ToonlEncoder {
         }
         for (const cell of cells) {
             try {
-                parseScalar(cell, 0);
+                parseToonlScalar(cell, 0);
             }
             catch (error) {
                 throw asToonlError(error);

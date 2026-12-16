@@ -58,6 +58,7 @@
     "url": "https://github.com/reddb-io/tq/issues"
   },
   "devDependencies": {
+    "@toon-format/toon": "4.4.0",
     "@types/node": "22.10.2",
     "c8": "10.1.3",
     "typescript": "5.9.2"
