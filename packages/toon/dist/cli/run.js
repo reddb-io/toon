@@ -27,8 +27,9 @@ export async function runCli(argv, io) {
             ? { type: 'stdin' }
             : { type: 'file', path: path.resolve(io.cwd, args.input) };
         const output = args.output ? path.resolve(io.cwd, args.output) : undefined;
-        const indentSize = Number.parseInt(args.indent || '2', 10);
-        if (Number.isNaN(indentSize) || indentSize < 0) {
+        const indent = (args.indent || '2').trim();
+        const indentSize = Number(indent);
+        if (!/^\+?\d+$/.test(indent) || !Number.isSafeInteger(indentSize) || indentSize < 1) {
             throw new CliError(`Invalid indent value: ${args.indent}`);
         }
         const delimiter = resolveDelimiter(args.delimiter);

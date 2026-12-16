@@ -1,6 +1,7 @@
 import { canonicalKey, needsQuotes, primitiveText, quoteString } from '../lexical.js'
 import { toonError } from '../errors.js'
 import { DEFAULT_MAX_DEPTH } from '../constants.js'
+import { resolveIndentSize } from '../indent.js'
 import { isPlainObject, isPrimitive, normalizeValue } from './normalize.js'
 import { isRawString } from './raw-string.js'
 import { applyReplacer, type EncodeReplacer } from './replacer.js'
@@ -9,6 +10,7 @@ import { cyclicDiscriminatedArrayWire } from '../cyclic.js'
 
 export interface EncodeOptions {
   delimiter?: ',' | '|' | '\t'
+  /** Positive integer spaces per nesting level. Defaults to 2. */
   indentSize?: number
   /** @deprecated Use indentSize. */
   indent?: number
@@ -36,7 +38,7 @@ export function encode(input: unknown, options: EncodeOptions = {}): string {
 export function encodeLines(input: unknown, options: EncodeOptions = {}): Iterable<string> {
   const delimiter = options.delimiter ?? ','
   if (![',', '|', '\t'].includes(delimiter)) throw new TypeError('invalid delimiter')
-  const indentSize = options.indentSize ?? options.indent ?? 2
+  const indentSize = resolveIndentSize(options)
   const rawMaxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH
   const maxDepth = rawMaxDepth === Number.POSITIVE_INFINITY
     ? 0

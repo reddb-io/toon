@@ -175,10 +175,10 @@ test('`--delimiter` accepts the upstream literals and the readable names', async
   }
 })
 
-test('`--indent` follows upstream decimal parseInt semantics', async () => {
+test('`--indent` accepts positive decimal integers', async () => {
   const data = { nested: { deep: { value: 1 } } }
 
-  for (const [flag, indentSize] of [['4', 4], ['0', 0], ['007', 7], ['2.9', 2], ['4abc', 4]]) {
+  for (const [flag, indentSize] of [['1', 1], ['4', 4], ['007', 7]]) {
     const run = await runCliInProcess([`--indent=${flag}`], { stdin: JSON.stringify(data) })
 
     assert.equal(run.stdout, `${encode(data, { indentSize })}\n`)
@@ -206,11 +206,13 @@ test('`--indent` sets the indentation of decoded JSON', async () => {
   assert.equal(run.exitCode, 0)
 })
 
-test('a zero `--indent` rejects non-empty TOON input, as the decoder does', async () => {
-  const run = await runCliInProcess(['--decode', '--indent', '0'], { stdin: 'a: 1\n' })
-
+test('invalid indentation is rejected before touching the destination', async () => {
+  const cwd = createDirectory({ 'input.json': '{"a":{"b":1}}', 'out.toon': 'keep' })
+  const run = await runCliInProcess(['input.json', '--indent=0', '-o', 'out.toon'], { cwd })
   assert.equal(run.exitCode, 1)
-  assert.match(run.stderr, /invalid indentation/)
+  assert.equal(run.stdout, '')
+  assert.equal(run.stderr, '✖ Invalid indent value: 0\n')
+  assert.equal(readOutput(cwd, 'out.toon'), 'keep')
 })
 
 test('`--no-strict` admits tab indentation that strict decoding rejects', async () => {
@@ -324,12 +326,14 @@ test('an invalid delimiter is rejected before any conversion runs', async () => 
   assert.equal(run.exitCode, 1)
 })
 
-test('a non-numeric or negative `--indent` is rejected with the raw value', async () => {
-  for (const value of ['abc', '-1', '-42']) {
-    const run = await runCliInProcess(['--indent', value], { stdin: '{}' })
-
-    assert.equal(run.stderr, `✖ Invalid indent value: ${value}\n`)
-    assert.equal(run.exitCode, 1)
+test('invalid `--indent` fails before encode, decode or check', async () => {
+  for (const value of ['abc', '-1', '-42', '0', '1.5', '4spaces', 'Infinity']) {
+    for (const flags of [['-e'], ['-d'], ['-d', '--check']]) {
+      const run = await runCliInProcess([...flags, '--indent', value], { stdin: '' })
+      assert.equal(run.stderr, `✖ Invalid indent value: ${value}\n`)
+      assert.equal(run.stdout, '')
+      assert.equal(run.exitCode, 1)
+    }
   }
 })
 

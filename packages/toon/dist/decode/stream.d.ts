@@ -16,7 +16,9 @@ import type { ToonEvent } from '../events.js';
 import { ToonError } from '../errors.js';
 import { type ExtensionFieldNode } from './extension_events.js';
 export interface DecodeStreamOptions {
+    /** @deprecated Use indentSize. */
     indent?: number;
+    /** Positive integer spaces per nesting level. Defaults to 2. */
     indentSize?: number;
     strict?: boolean;
     cyclicDiscriminatedArrays?: boolean;

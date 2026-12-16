@@ -191,43 +191,41 @@ fn reports_argument_and_input_errors() {
 }
 
 #[test]
-fn indent_uses_upstream_parse_int_and_zero_semantics() {
-    let input = r#"{"nested":{"value":1}}"#;
+fn indent_requires_a_positive_integer_for_toon_input_or_output() {
+    let json = r#"{"nested":{"value":1}}"#;
+    for (source, target, input) in [
+        ("json", "toon", json),
+        ("toon", "json", "nested:\n  value: 1"),
+    ] {
+        for flag in ["0", "4spaces", "1.9", "-1", "nope"] {
+            let args = ["-p", source, "-o", target, "--indent", flag, "."];
+            let output = run_tq(&args, input);
+            assert_eq!(output.status.code(), Some(1), "{args:?}");
+            assert!(output.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("`--indent`"));
+        }
+    }
+    let output = run_tq(&["-p", "json", "-o", "toon", "--indent", "4", "."], json);
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"nested:\n    value: 1\n");
+}
 
-    let zero = run_tq(&["-p", "json", "-o", "toon", "--indent", "0", "."], input);
-    assert_eq!(zero.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8(zero.stdout).expect("stdout is utf-8"),
-        "nested:\nvalue: 1\n"
+#[test]
+fn compact_json_remains_available_without_zero_width_toon() {
+    for args in [
+        &["-p", "json", "--indent", "0", "."][..],
+        &["-p", "json", "-c", "."][..],
+    ] {
+        let output = run_tq(args, r#"{"nested": {"value": 1}}"#);
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"{\"nested\":{\"value\":1}}\n");
+    }
+    let output = run_tq(
+        &["-p", "toon", "-o", "json", "-c", "."],
+        "nested:\n  value: 1",
     );
-
-    let numeric_prefix = run_tq(
-        &["-p", "json", "-o", "toon", "--indent", "4spaces", "."],
-        input,
-    );
-    assert_eq!(numeric_prefix.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8(numeric_prefix.stdout).expect("stdout is utf-8"),
-        "nested:\n    value: 1\n"
-    );
-
-    let fraction = run_tq(&["-p", "json", "-o", "toon", "--indent", "1.9", "."], input);
-    assert_eq!(fraction.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8(fraction.stdout).expect("stdout is utf-8"),
-        "nested:\n value: 1\n"
-    );
-
-    assert_error(
-        &["-p", "json", "-o", "toon", "--indent", "-1px", "."],
-        input,
-        "`--indent` expects a non-negative number",
-    );
-    assert_error(
-        &["-p", "json", "-o", "toon", "--indent", "nope", "."],
-        input,
-        "`--indent` expects a non-negative number",
-    );
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"{\"nested\":{\"value\":1}}\n");
 }
 
 #[test]

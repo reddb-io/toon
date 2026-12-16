@@ -29,7 +29,7 @@ pub type EncodeReplacer<'a> = dyn Fn(&str, &Value, &[PathSegment]) -> Option<Val
 pub struct EncodeOptions {
     /// Active delimiter for array and tabular rows: comma, pipe, or tab.
     pub delimiter: char,
-    /// Spaces per indentation level.
+    /// Spaces per indentation level. Must be at least one.
     pub indent_size: usize,
     /// Emit primitive-array columns in otherwise tabular object arrays.
     pub primitive_array_columns: bool,
@@ -84,6 +84,12 @@ fn encode_inner(
     replacer: Option<&EncodeReplacer>,
 ) -> Result<String, EncodeError> {
     validate_encode_delimiter(options.delimiter)?;
+    if options.indent_size == 0 {
+        return Err(EncodeError {
+            message: "invalid indentation",
+            max_depth: None,
+        });
+    }
     let resolved = ResolvedEncode {
         delimiter: options.delimiter,
         indent_size: options.indent_size,

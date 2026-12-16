@@ -1,6 +1,7 @@
 import { canonicalKey, needsQuotes, primitiveText, quoteString } from '../lexical.js';
 import { toonError } from '../errors.js';
 import { DEFAULT_MAX_DEPTH } from '../constants.js';
+import { resolveIndentSize } from '../indent.js';
 import { isPlainObject, isPrimitive, normalizeValue } from './normalize.js';
 import { isRawString } from './raw-string.js';
 import { applyReplacer } from './replacer.js';
@@ -15,7 +16,7 @@ export function encodeLines(input, options = {}) {
     const delimiter = options.delimiter ?? ',';
     if (![',', '|', '\t'].includes(delimiter))
         throw new TypeError('invalid delimiter');
-    const indentSize = options.indentSize ?? options.indent ?? 2;
+    const indentSize = resolveIndentSize(options);
     const rawMaxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
     const maxDepth = rawMaxDepth === Number.POSITIVE_INFINITY
         ? 0

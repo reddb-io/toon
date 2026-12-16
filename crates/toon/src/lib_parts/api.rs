@@ -65,6 +65,7 @@ pub fn decode_reader_with_options<R: BufRead>(
     reader: R,
     options: &DecodeOptions,
 ) -> Result<Value, DecodeError> {
+    validate_decode_indent(options.indent)?;
     // One byte past the limit is enough to know the input is too long.
     let cap = match options.max_input_bytes {
         0 => u64::MAX,

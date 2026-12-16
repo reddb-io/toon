@@ -251,10 +251,7 @@ fn scan_for_truncation(
     input: &str,
     options: &DecodeStreamOptions,
 ) -> (Option<ParseError>, Option<ArraySpanState>) {
-    let ctx = StreamCtx {
-        indent_size: options.indent.max(1),
-        ..StreamCtx::new(options)
-    };
+    let ctx = StreamCtx::new(options);
     let mut events = Vec::new();
     let error = decode_events_into(Cursor::new(input.as_bytes()), &ctx, &mut events).err();
     (error, ctx.truncation_span.get())

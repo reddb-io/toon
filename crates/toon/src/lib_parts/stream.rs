@@ -24,6 +24,7 @@ pub enum ToonEvent {
 
 #[derive(Debug, Clone)]
 pub struct DecodeStreamOptions {
+    /// Spaces per indentation level. Must be at least one.
     pub indent: usize,
     pub strict: bool,
     /// Reconstruct cyclic discriminated arrays instead of returning metadata.
@@ -113,6 +114,13 @@ struct StreamLine {
     blank_before: bool,
     /// The first such blank line, which a blank-line error points at.
     blank_line: usize,
+}
+
+fn validate_decode_indent(indent: usize) -> Result<(), ParseError> {
+    if indent == 0 {
+        return Err(stream_error(1, "invalid indentation"));
+    }
+    Ok(())
 }
 
 fn stream_error(line: usize, message: &'static str) -> ParseError {
@@ -495,9 +503,6 @@ impl<R: BufRead> StreamReader<R> {
                 }
                 offset += character.len_utf8();
             }
-            if ctx.indent_size == 0 {
-                return Err(stream_error(number, "invalid indentation"));
-            }
             let mut depth = if spaces % ctx.indent_size == 0 {
                 spaces / ctx.indent_size
             } else if ctx.strict {
@@ -606,6 +611,7 @@ fn decode_events_into<R: BufRead, S: EventSink>(
     ctx: &StreamCtx,
     out: &mut S,
 ) -> Result<(), ParseError> {
+    validate_decode_indent(ctx.indent_size)?;
     let mut reader = StreamReader::new(input);
 
     let first = match reader.peek(ctx)? {

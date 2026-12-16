@@ -107,7 +107,7 @@ Omitting `reviver` leaves ordinary decode unchanged. `decodeStream` and
 
 ### Base Options
 
-- `indent` changes how the parser interprets leading spaces. Serialization stays canonical TOON v4.1 with two-space indentation by default.
+- `indentSize` sets the number of spaces per level for encoding and decoding. It defaults to 2 and takes precedence over the `indent` alias. Zero, fractions, negative and non-finite values throw `RangeError`, even for empty documents. Use a positive integer with `--indent` on the CLI.
 
 ```js
 import { decode, encode } from '@reddb-io/toon'

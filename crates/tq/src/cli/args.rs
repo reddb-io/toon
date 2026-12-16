@@ -203,13 +203,18 @@ pub(super) fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, 
     let input_path = positional.pop();
     let input_format_explicit = input_format.is_some();
     let input_format = input_format.unwrap_or_else(|| detect_input_format(input_path.as_deref()));
+    let output_format = output_format.unwrap_or_else(|| default_output_format(input_format));
+    let reads_toon = input_format == Format::Toon && !raw_input && !null_input;
+    if indent_size == 0 && (reads_toon || output_format == Format::Toon) {
+        return Err("`--indent` expects a positive integer for TOON".to_owned());
+    }
 
     Ok(Options {
         query,
         input_path,
         input_format,
         input_format_explicit,
-        output_format: output_format.unwrap_or_else(|| default_output_format(input_format)),
+        output_format,
         raw_output,
         join_output,
         sort_keys,
@@ -241,31 +246,13 @@ fn parse_named_pair(
 }
 
 fn parse_indent(value: &str) -> Result<usize, String> {
-    const ERROR: &str = "`--indent` expects a non-negative number";
-
     if value.is_empty() {
         return Ok(2);
     }
-
-    let value = value.trim_start();
-    let (negative, unsigned) = if let Some(rest) = value.strip_prefix('-') {
-        (true, rest)
-    } else if let Some(rest) = value.strip_prefix('+') {
-        (false, rest)
-    } else {
-        (false, value)
-    };
-    let digit_count = unsigned.bytes().take_while(u8::is_ascii_digit).count();
-    if digit_count == 0 {
-        return Err(ERROR.to_owned());
-    }
-    let indent = unsigned[..digit_count]
+    value
+        .trim()
         .parse::<usize>()
-        .map_err(|_| ERROR.to_owned())?;
-    if negative && indent != 0 {
-        return Err(ERROR.to_owned());
-    }
-    Ok(indent)
+        .map_err(|_| "`--indent` expects a non-negative integer".to_owned())
 }
 
 fn parse_delimiter(value: &str) -> Result<char, String> {

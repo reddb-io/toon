@@ -257,6 +257,28 @@ fn a_document_past_the_write_batch_is_written_whole() {
     );
 }
 
+#[test]
+fn invalid_indent_fails_before_reading_or_overwriting_files() {
+    let workspace = TempWorkspace::empty("invalid-indent");
+    let path = workspace.path().join("output.toon");
+    fs::write(&path, "previous\n").expect("write previous output");
+    for value in ["0", "1.5", "4spaces", "-1"] {
+        for flags in [&["-e", "-o", "output.toon"][..], &["-d", "--check"][..]] {
+            let mut args: Vec<_> = flags.iter().map(|flag| flag.to_string()).collect();
+            args.push(format!("--indent={value}"));
+            args.push("missing.json".to_owned());
+            let run = run_toon_in(&args, "", workspace.path());
+            assert_eq!(run.status.code(), Some(1));
+            assert!(run.stdout.is_empty());
+            assert_eq!(
+                String::from_utf8(run.stderr).unwrap(),
+                format!("✖ Invalid indent value: {value}\n")
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), "previous\n");
+        }
+    }
+}
+
 fn case_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = fs::read_dir(repo_path("tests/golden/toon-cli"))
         .expect("the shared CLI corpus exists")

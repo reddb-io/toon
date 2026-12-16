@@ -120,8 +120,14 @@ fn an_indent_of_zero_is_rejected_rather_than_dividing_by_zero() {
         ..DecodeOptions::default()
     };
 
-    let error = Value::parse_with_options("a: 1\n", &options).expect_err("no zero-width level");
-    assert_eq!(error.to_string(), "line 1: invalid indentation");
+    for input in ["", "a: 1\n"] {
+        let error = Value::parse_with_options(input, &options).expect_err("no zero-width level");
+        assert_eq!(error.to_string(), "line 1: invalid indentation");
+    }
+    let mut reader = std::io::Cursor::new(b"a: 1\n");
+    let error = reddb_io_toon::decode_reader_with_options(&mut reader, &options).unwrap_err();
+    assert_eq!(error.reason(), "invalid indentation");
+    assert_eq!(reader.position(), 0);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 import { type EncodeReplacer } from './replacer.js';
 export interface EncodeOptions {
     delimiter?: ',' | '|' | '\t';
+    /** Positive integer spaces per nesting level. Defaults to 2. */
     indentSize?: number;
     /** @deprecated Use indentSize. */
     indent?: number;

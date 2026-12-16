@@ -15,6 +15,7 @@
 import { ToonDecodeError, ToonError, toonError } from '../errors.js';
 import { findUnquoted, parseKey, parseScalar, trimSpaces, unterminatedString } from '../lexical.js';
 import { DEFAULT_MAX_DEPTH } from '../constants.js';
+import { resolveIndentSize } from '../indent.js';
 import { emitExtensionRows, } from './extension_events.js';
 /** A full-line comment: only U+0020 spaces before `#` (§5.1). */
 function isCommentLine(raw) {
@@ -416,7 +417,7 @@ function decodeKey(token, line) {
 }
 function decodeContext(options) {
     return {
-        indentSize: options?.indentSize ?? options?.indent ?? 2,
+        indentSize: resolveIndentSize(options),
         strict: options?.strict ?? true,
         objectArrayColumns: options?.objectArrayColumns ?? true,
         maxDepth: resolveLimit(options?.maxDepth ?? DEFAULT_MAX_DEPTH),
