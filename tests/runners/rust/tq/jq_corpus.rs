@@ -155,7 +155,7 @@ pub fn run_tq(case: &Case) -> Output {
 
 pub fn run_filter(binary: &Path, filter: &str, stdin: &str) -> Output {
     let mut command = Command::new(binary);
-    if binary.ends_with("tq") {
+    if binary == tq_binary() {
         command.args(["-p", "json", "-o", "json"]);
     }
     let mut child = command

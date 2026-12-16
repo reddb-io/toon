@@ -30,14 +30,14 @@ const binHarness = fileURLToPath(new URL('./bin-harness.mjs', import.meta.url))
 const upstreamTests = 'vendor/toon/packages/cli/test'
 const upstreamTestRoot = fileURLToPath(
   new URL('../../vendor/toon/packages/cli/test/', import.meta.url),
-)
+).replaceAll('\\', '/')
 
 function adaptUpstreamCli() {
   return {
     name: 'adapt-upstream-cli',
     enforce: 'pre',
     resolveId(source, importer) {
-      if (source === './utils.ts' && importer?.startsWith(upstreamTestRoot)) {
+      if (source === './utils.ts' && importer?.replaceAll('\\', '/').startsWith(upstreamTestRoot)) {
         return binHarness
       }
     },

@@ -1,6 +1,7 @@
 //! CLI argument handling, diagnostics, and output modes.
 
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -177,10 +178,11 @@ fn reports_argument_and_input_errors() {
     assert_error(&[], SAMPLE, usage);
     assert_error(&["a", "b", "c"], SAMPLE, usage);
     // An unreadable input file.
+    let missing = "/nonexistent/tq-input.json";
     assert_error(
-        &["-p", "json", ".", "/nonexistent/tq-input.json"],
+        &["-p", "json", ".", missing],
         "",
-        "No such file or directory",
+        &std::fs::read(missing).unwrap_err().to_string(),
     );
     // Malformed input in either format.
     assert_error(&["-p", "json", "."], "{not json", "key must be a string");
@@ -317,10 +319,11 @@ fn reports_trim_and_close_argument_errors() {
     assert_error(&["close", "--bogus"], "", close_usage);
     assert_error(&["close", "a", "b"], "", close_usage);
     // A close target that cannot be read.
+    let missing = "/nonexistent/tq-close-input.toonl";
     assert_error(
-        &["close", "/nonexistent/tq-close-input.toonl"],
+        &["close", missing],
         "",
-        "No such file or directory",
+        &std::fs::read(missing).unwrap_err().to_string(),
     );
 }
 
@@ -428,6 +431,7 @@ fn trims_toonl_regenerates_a_missing_trailing_newline_on_retained_headers() {
     std::fs::remove_file(&path).expect("remove toonl input");
 }
 
+#[cfg(unix)]
 #[test]
 fn trims_toonl_in_place_reports_the_underlying_filesystem_error() {
     // When the temp-then-rename write itself fails for a reason other than a
