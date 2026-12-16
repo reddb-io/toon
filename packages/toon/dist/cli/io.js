@@ -10,32 +10,33 @@ import { TextDecoder } from 'node:util';
 import { CliError } from './errors.js';
 /** Batched write size: large enough to amortize syscalls, small enough to stream. */
 const WRITE_BATCH_BYTES = 64 * 1024;
-/** Reads a whole input as text, replacing ill-formed bytes like Node's stdin does. */
-export async function readInput(source, io) {
-    if (source.type === 'file')
-        return fsp.readFile(source.path, 'utf-8');
-    const decoder = new TextDecoder('utf-8');
-    let text = '';
-    for await (const chunk of io.stdin()) {
-        text += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
-    }
-    return text + decoder.decode();
-}
-/** Streams an input as lines. Strict decoding refuses to substitute U+FFFD. */
-export async function* readLinesFromSource(source, strict, io) {
+/** UTF-8 validity is independent of TOON's grammar recovery mode. */
+async function* readText(source, io, ignoreBOM = false) {
     const stream = source.type === 'stdin' ? io.stdin() : createReadStream(source.path);
-    // Node's own string decoding substitutes U+FFFD, which a strict decoder MUST NOT do.
-    const decoder = new TextDecoder('utf-8', { fatal: strict });
-    let buffer = '';
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM });
     for await (const chunk of stream) {
-        buffer += typeof chunk === 'string' ? chunk : decodeUtf8(decoder, chunk);
+        yield typeof chunk === 'string' ? decodeUtf8(decoder) + chunk : decodeUtf8(decoder, chunk);
+    }
+    // Flush here so a truncated code point at EOF is an error too.
+    yield decodeUtf8(decoder);
+}
+/** Read JSON in full, preserving a file's BOM just as fs.readFile did. */
+export async function readInput(source, io) {
+    let text = '';
+    for await (const chunk of readText(source, io, source.type === 'file'))
+        text += chunk;
+    return text;
+}
+export async function* readLinesFromSource(source, io) {
+    let buffer = '';
+    for await (const chunk of readText(source, io)) {
+        buffer += chunk;
         let index;
         while ((index = buffer.indexOf('\n')) !== -1) {
             yield buffer.slice(0, index);
             buffer = buffer.slice(index + 1);
         }
     }
-    buffer += decodeUtf8(decoder);
     if (buffer.length > 0) {
         yield buffer;
     }
@@ -113,6 +114,6 @@ function decodeUtf8(decoder, chunk) {
         return chunk === undefined ? decoder.decode() : decoder.decode(chunk, { stream: true });
     }
     catch {
-        throw new CliError('Input is not valid UTF-8. Pass --no-strict to replace ill-formed bytes');
+        throw new CliError('Input is not valid UTF-8');
     }
 }

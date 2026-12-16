@@ -16,10 +16,9 @@ export type InputSource = {
     type: 'file';
     path: string;
 };
-/** Reads a whole input as text, replacing ill-formed bytes like Node's stdin does. */
+/** Read JSON in full, preserving a file's BOM just as fs.readFile did. */
 export declare function readInput(source: InputSource, io: CliIo): Promise<string>;
-/** Streams an input as lines. Strict decoding refuses to substitute U+FFFD. */
-export declare function readLinesFromSource(source: InputSource, strict: boolean, io: CliIo): AsyncIterable<string>;
+export declare function readLinesFromSource(source: InputSource, io: CliIo): AsyncIterable<string>;
 /**
  * Writes the pieces to a file or to stdout, always ending with a newline.
  *

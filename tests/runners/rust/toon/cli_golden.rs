@@ -129,32 +129,93 @@ fn verbose_appends_the_cause_chain() {
     assert!(verbose_stderr.contains("Caused by: "), "{verbose_stderr}");
 }
 
-/// Strict decoding must not silently substitute U+FFFD, and it has to say so
-/// in the sentence upstream uses.
 #[test]
-fn strict_decoding_rejects_ill_formed_bytes() {
-    let workspace = TempWorkspace::empty("strict-utf8");
-    fs::write(workspace.path().join("input.toon"), b"name: \xff\n").expect("write fixture");
+fn invalid_utf8_is_rejected_on_stdin_files_and_check_in_both_modes() {
+    let workspace = TempWorkspace::empty("invalid-utf8");
+    let cwd = workspace.path();
+    let output = cwd.join("out.txt");
+    fs::write(&output, "keep").unwrap();
+    for (mode, bytes) in [
+        ("-d", &b"name: \xff\n"[..]),
+        ("-d", &b"name: \xe2\x82"[..]),
+        ("-e", &b"\"\xff\""[..]),
+    ] {
+        fs::write(cwd.join("input.txt"), bytes).unwrap();
+        for strict in ["--strict", "--no-strict"] {
+            for file in [false, true] {
+                for target in [&[][..], &["--check"][..], &["-o", "out.txt"][..]] {
+                    let mut args = vec![mode.to_owned(), strict.to_owned()];
+                    if file {
+                        args.push("input.txt".to_owned());
+                    }
+                    args.extend(target.iter().map(|s| s.to_string()));
+                    let run = run_toon_bytes(&args, if file { b"" } else { bytes }, cwd);
+                    assert_eq!(run.status.code(), Some(1), "{args:?}");
+                    assert!(run.stdout.is_empty());
+                    assert_eq!(run.stderr, "✖ Input is not valid UTF-8\n".as_bytes());
+                    assert_eq!(fs::read(&output).unwrap(), b"keep");
+                }
+            }
+        }
+    }
+}
 
-    let strict = run_toon_in(&["input.toon".to_owned()], "", workspace.path());
-    let lenient = run_toon_in(
-        &["input.toon".to_owned(), "--no-strict".to_owned()],
-        "",
-        workspace.path(),
-    );
+#[test]
+fn valid_utf8_survives_a_split_code_point_and_literal_replacement_character() {
+    let workspace = TempWorkspace::empty("split-utf8");
+    // The first byte of the moon falls at the end of the 8 KiB read buffer.
+    let text = format!("{}🌙�", "x".repeat(8191 - "a: ".len()));
+    fs::write(workspace.path().join("input.toon"), format!("a: {text}\n")).unwrap();
+    for strict in ["--strict", "--no-strict"] {
+        let args = ["input.toon".to_owned(), strict.to_owned()];
+        let run = run_toon_in(&args, "", workspace.path());
+        assert!(run.status.success());
+        assert_eq!(
+            run.stdout,
+            format!("{{\n  \"a\": \"{text}\"\n}}\n").as_bytes()
+        );
+    }
+}
 
-    let stderr = String::from_utf8(strict.stderr).expect("stderr is utf-8");
+#[test]
+fn late_invalid_utf8_preserves_existing_output_after_a_write_batch() {
+    let workspace = TempWorkspace::empty("late-invalid-utf8");
+    let cwd = workspace.path();
+    let rows = format!("  1,{}\n", "x".repeat(1024)).repeat(100);
+    let mut input = format!("[101]{{id,text}}:\n{rows}  2,").into_bytes();
+    input.extend([0xf0, 0x9f]);
+    fs::write(cwd.join("in.toon"), input).unwrap();
+    fs::write(cwd.join("out.json"), "previous").unwrap();
+    for mode in ["--strict", "--no-strict"] {
+        let args = ["in.toon", mode, "-o", "out.json"].map(str::to_owned);
+        let run = run_toon_in(&args, "", cwd);
+        assert_eq!(run.status.code(), Some(1));
+        assert_eq!(run.stderr, "✖ Input is not valid UTF-8\n".as_bytes());
+        assert!(run.stdout.is_empty());
+        assert_eq!(fs::read(cwd.join("out.json")).unwrap(), b"previous");
+        assert_eq!(fs::read_dir(cwd).unwrap().count(), 2);
+    }
+}
+
+#[test]
+fn duplicate_keys_preserve_order_and_exact_integer_tokens() {
+    let workspace = TempWorkspace::empty("repeated-key");
+    let input = "a: 1\nb: 3\na: 18446744073709551617\n";
+    let strict = run_toon_in(&["-d".to_owned()], input, workspace.path());
     assert_eq!(strict.status.code(), Some(1));
-    assert_eq!(
-        stderr,
-        "✖ Input is not valid UTF-8. Pass --no-strict to replace ill-formed bytes\n"
-    );
+    assert!(String::from_utf8_lossy(&strict.stderr).contains("duplicate object key"));
 
-    assert_eq!(lenient.status.code(), Some(0));
+    let args = ["-d", "--no-strict", "--indent", "4"].map(str::to_owned);
+    let run = run_toon_in(&args, input, workspace.path());
+    assert!(run.status.success());
     assert_eq!(
-        String::from_utf8(lenient.stdout).expect("stdout is utf-8"),
-        "{\n  \"name\": \"\u{FFFD}\"\n}\n"
+        run.stdout,
+        b"{\n    \"a\": 18446744073709551617,\n    \"b\": 3\n}\n"
     );
+    let check = ["-d", "--no-strict", "--check"].map(str::to_owned);
+    let run = run_toon_in(&check, input, workspace.path());
+    assert!(run.status.success());
+    assert!(run.stdout.is_empty());
 }
 
 /// The Rust front end keeps integer tokens beyond i64/u64 exact when it writes
@@ -398,6 +459,10 @@ fn run_toon(case: &Case, cwd: &Path) -> Output {
 }
 
 fn run_toon_in(args: &[String], stdin: &str, cwd: &Path) -> Output {
+    run_toon_bytes(args, stdin.as_bytes(), cwd)
+}
+
+fn run_toon_bytes(args: &[String], stdin: &[u8], cwd: &Path) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_toon"))
         .args(args)
         .current_dir(cwd)
@@ -410,7 +475,7 @@ fn run_toon_in(args: &[String], stdin: &str, cwd: &Path) -> Output {
     // Feeding stdin from its own thread keeps a document larger than a pipe
     // buffer from deadlocking against the stdout this side has not read yet.
     let mut pipe = child.stdin.take().expect("stdin is piped");
-    let document = stdin.as_bytes().to_vec();
+    let document = stdin.to_vec();
     let feeder = std::thread::spawn(move || {
         if let Err(error) = pipe.write_all(&document) {
             // A run that fails on argv alone exits before reading stdin; the

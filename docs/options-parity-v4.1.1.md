@@ -90,8 +90,12 @@ vendored compatibility ratchet is under
 [`scripts/upstream-cli-suite`](../scripts/upstream-cli-suite/skip-ledger.json). The upstream
 `--stats` calculation is visible in
 [`conversion.ts`](../vendor/toon/packages/cli/src/conversion.ts#L29-L58), while
-its strict UTF-8 and error presentation paths are separate CLI boundary
-behavior rather than package decode options.
+the pinned CLI uses a separate UTF-8 reader. RedDB follows the later
+[duplicate-key fix](https://github.com/toon-format/toon/pull/353) and
+[4.4 recovery rules](https://github.com/toon-format/spec/blob/v4.4.0/SPEC.md#144-non-strict-recoveries)
+for these two cases. The last value keeps the first key's position in
+tolerant JSON output. Both modes reject ill-formed UTF-8, including
+JSON input and validation with `--check`.
 
 ## Names investigated but absent at the pin
 

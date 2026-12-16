@@ -1,8 +1,10 @@
 //! Renders the canonical decode event stream as JSON text, one piece at a
-//! time, so a decode never materializes the whole document. Mirrors the
+//! time, with no field buffering on the strict path. Mirrors the
 //! upstream `@toon-format/cli` writer, including its `indent: 0` compact form.
 //!
 //! The TypeScript twin is `packages/toon/src/cli/json-from-events.ts`.
+
+use std::collections::HashMap;
 
 use crate::{ToonEvent, Value};
 
@@ -19,9 +21,29 @@ enum Context {
     },
 }
 
+/// One slot per key, in first occurrence order. Buffer events instead of
+/// JSON values to retain number tokens exactly and share the strict writer.
+#[derive(Default)]
+struct ObjectFields {
+    positions: HashMap<String, usize>,
+    fields: Vec<Vec<ToonEvent>>,
+    current: usize,
+}
+
+impl ObjectFields {
+    fn select(&mut self, key: &str) {
+        self.current = *self.positions.entry(key.to_owned()).or_insert_with(|| {
+            self.fields.push(Vec::new());
+            self.fields.len() - 1
+        });
+        self.fields[self.current].clear();
+    }
+}
+
 /// The event-driven JSON writer. One instance renders one document.
 pub struct JsonWriter {
     stack: Vec<Context>,
+    objects: Vec<ObjectFields>,
     depth: usize,
     indent: usize,
 }
@@ -30,9 +52,54 @@ impl JsonWriter {
     pub fn new(indent: usize) -> Self {
         Self {
             stack: Vec::new(),
+            objects: Vec::new(),
             depth: 0,
             indent,
         }
+    }
+
+    /// Delay fields only until their object closes. A top-level array can
+    /// release each row without waiting for the remaining rows.
+    pub fn write_lenient_event(
+        &mut self,
+        event: ToonEvent,
+        sink: &mut OutputSink,
+        io: &mut dyn CliIo,
+    ) -> Result<(), CliError> {
+        let start = matches!(event, ToonEvent::StartObject { .. });
+        match &event {
+            ToonEvent::Key { key, .. } => {
+                self.objects
+                    .last_mut()
+                    .ok_or_else(|| mismatched("key outside object"))?
+                    .select(key);
+            }
+            ToonEvent::EndObject { .. } => {
+                let object = self
+                    .objects
+                    .pop()
+                    .ok_or_else(|| mismatched("unexpected object end"))?;
+                for field in object.fields {
+                    if let Some(parent) = self.objects.last_mut() {
+                        parent.fields[parent.current].extend(field);
+                    } else {
+                        for item in field {
+                            self.write_event(&item, sink, io)?;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        if let Some(parent) = self.objects.last_mut() {
+            parent.fields[parent.current].push(event);
+        } else {
+            self.write_event(&event, sink, io)?;
+        }
+        if start {
+            self.objects.push(ObjectFields::default());
+        }
+        Ok(())
     }
 
     pub fn write_event(

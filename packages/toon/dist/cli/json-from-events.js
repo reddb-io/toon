@@ -1,8 +1,44 @@
 /**
  * Renders the canonical decode event stream as JSON text, one piece at a time,
- * so a decode never materializes the whole document. Mirrors the upstream
+ * with no buffering of fields on the strict path. Mirrors the upstream
  * `@toon-format/cli` writer, including its `indent: 0` compact form.
  */
+/**
+ * In tolerant mode each open object owns its fields until it closes.
+ * Map.set replaces the value in the first key's position, including numeric
+ * names. Root arrays still stream one row at a time.
+ */
+export async function* lastValuePerKey(events) {
+    const objects = [];
+    let field;
+    for await (const event of events) {
+        if (event.type === 'key') {
+            field = [];
+            objects.at(-1).fields.set(event.key, field);
+        }
+        else if (event.type === 'endObject') {
+            const object = objects.pop();
+            field = object.parent;
+            for (const value of object.fields.values()) {
+                if (field) {
+                    for (const item of value)
+                        field.push(item);
+                }
+                else {
+                    yield* value;
+                }
+            }
+        }
+        if (field)
+            field.push(event);
+        else
+            yield event;
+        if (event.type === 'startObject') {
+            objects.push({ fields: new Map(), parent: field });
+            field = undefined;
+        }
+    }
+}
 export async function* jsonStreamFromEvents(events, indent = 2) {
     const stack = [];
     let depth = 0;

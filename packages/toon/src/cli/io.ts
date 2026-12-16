@@ -24,31 +24,31 @@ export type InputSource = { type: 'stdin' } | { type: 'file', path: string }
 /** Batched write size: large enough to amortize syscalls, small enough to stream. */
 const WRITE_BATCH_BYTES = 64 * 1024
 
-/** Reads a whole input as text, replacing ill-formed bytes like Node's stdin does. */
-export async function readInput(source: InputSource, io: CliIo): Promise<string> {
-  if (source.type === 'file') return fsp.readFile(source.path, 'utf-8')
-
-  const decoder = new TextDecoder('utf-8')
-  let text = ''
-  for await (const chunk of io.stdin()) {
-    text += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true })
+/** UTF-8 validity is independent of TOON's grammar recovery mode. */
+async function* readText(source: InputSource, io: CliIo, ignoreBOM = false): AsyncIterable<string> {
+  const stream = source.type === 'stdin' ? io.stdin() : createReadStream(source.path)
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM })
+  for await (const chunk of stream) {
+    yield typeof chunk === 'string' ? decodeUtf8(decoder) + chunk : decodeUtf8(decoder, chunk)
   }
-  return text + decoder.decode()
+  // Flush here so a truncated code point at EOF is an error too.
+  yield decodeUtf8(decoder)
 }
 
-/** Streams an input as lines. Strict decoding refuses to substitute U+FFFD. */
+/** Read JSON in full, preserving a file's BOM just as fs.readFile did. */
+export async function readInput(source: InputSource, io: CliIo): Promise<string> {
+  let text = ''
+  for await (const chunk of readText(source, io, source.type === 'file')) text += chunk
+  return text
+}
+
 export async function* readLinesFromSource(
   source: InputSource,
-  strict: boolean,
   io: CliIo,
 ): AsyncIterable<string> {
-  const stream = source.type === 'stdin' ? io.stdin() : createReadStream(source.path)
-  // Node's own string decoding substitutes U+FFFD, which a strict decoder MUST NOT do.
-  const decoder = new TextDecoder('utf-8', { fatal: strict })
   let buffer = ''
-
-  for await (const chunk of stream) {
-    buffer += typeof chunk === 'string' ? chunk : decodeUtf8(decoder, chunk)
+  for await (const chunk of readText(source, io)) {
+    buffer += chunk
     let index: number
 
     while ((index = buffer.indexOf('\n')) !== -1) {
@@ -56,8 +56,6 @@ export async function* readLinesFromSource(
       buffer = buffer.slice(index + 1)
     }
   }
-
-  buffer += decodeUtf8(decoder)
 
   if (buffer.length > 0) {
     yield buffer
@@ -136,6 +134,6 @@ function decodeUtf8(decoder: TextDecoder, chunk?: Uint8Array): string {
   try {
     return chunk === undefined ? decoder.decode() : decoder.decode(chunk, { stream: true })
   } catch {
-    throw new CliError('Input is not valid UTF-8. Pass --no-strict to replace ill-formed bytes')
+    throw new CliError('Input is not valid UTF-8')
   }
 }

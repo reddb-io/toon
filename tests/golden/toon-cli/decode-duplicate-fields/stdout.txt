@@ -1,0 +1,13 @@
+{
+  "z": {
+    "nested": [
+      3,
+      4
+    ],
+    "keep": true
+  },
+  "10": "last",
+  "2": "second",
+  "__proto__": "final",
+  "old": null
+}

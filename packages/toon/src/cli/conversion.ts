@@ -17,7 +17,7 @@ import {
   readLinesFromSource,
   writeStream,
 } from './io.js'
-import { jsonStreamFromEvents } from './json-from-events.js'
+import { jsonStreamFromEvents, lastValuePerKey } from './json-from-events.js'
 import { formatStatistics } from './tokens.js'
 
 export interface ConversionConfig {
@@ -59,13 +59,14 @@ export async function encodeToToon(
 
 export async function decodeToJson(config: ConversionConfig & { strict: boolean }): Promise<void> {
   const { io } = config
-  const lineSource = readLinesFromSource(config.input, config.strict, io)
+  const lineSource = readLinesFromSource(config.input, io)
   const events = decodeStream(lineSource, {
     indentSize: config.indentSize,
     strict: config.strict,
   })
 
-  await writeStream(jsonStreamFromEvents(events, config.indentSize), {
+  const outputEvents = config.strict ? events : lastValuePerKey(events)
+  await writeStream(jsonStreamFromEvents(outputEvents, config.indentSize), {
     outputPath: config.output,
     separator: '',
     io,
@@ -91,7 +92,7 @@ export async function checkInput(config: {
   const label = formatInputLabel(config.input, io)
 
   if (config.mode === 'decode') {
-    const lineSource = readLinesFromSource(config.input, config.strict, io)
+    const lineSource = readLinesFromSource(config.input, io)
     const events = decodeStream(lineSource, { indentSize: config.indentSize, strict: config.strict })
     for await (const _event of events) {
       // Draining the stream is the validation; nothing is kept.

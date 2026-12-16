@@ -1,0 +1,13 @@
+z: old
+"10": first
+"2": second
+z:
+  nested: old
+  keep: true
+  nested[2]: 3,4
+"10": last
+__proto__: first
+"__proto__": final
+old:
+  removed: 0
+old: null

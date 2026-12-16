@@ -77,8 +77,9 @@ impl CliIo for ProcessIo {
     }
 }
 
-/// Reads a whole input as text, replacing ill-formed bytes the way Node's
-/// non-fatal `TextDecoder` does.
+pub(super) const INVALID_UTF8: &str = "Input is not valid UTF-8";
+
+/// JSON input must be valid UTF-8 before parsing or checking it.
 pub fn read_input(source: &InputSource, io: &mut dyn CliIo) -> Result<String, CliError> {
     let mut bytes = Vec::new();
     match source {
@@ -93,14 +94,13 @@ pub fn read_input(source: &InputSource, io: &mut dyn CliIo) -> Result<String, Cl
                 .map_err(|error| CliError::with_cause("Failed to read stdin", error))?;
         }
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    String::from_utf8(bytes).map_err(|_| CliError::new(INVALID_UTF8))
 }
 
 /// Opens an input for the streaming decoder, together with the window of lines
 /// a failure quotes and the flag that says the bytes were not valid UTF-8.
 pub fn open_line_reader(
     source: &InputSource,
-    strict: bool,
     io: &mut dyn CliIo,
 ) -> Result<(BufReader<TextReader>, Arc<Recorder>), CliError> {
     let inner: Box<dyn Read + Send> = match source {
@@ -110,7 +110,6 @@ pub fn open_line_reader(
     let recorder = Arc::new(Recorder::default());
     let reader = TextReader {
         inner,
-        strict,
         recorder: Arc::clone(&recorder),
         pending: Vec::new(),
         ready: VecDeque::new(),
@@ -181,7 +180,7 @@ impl Recorder {
         state.lines.get(index).cloned()
     }
 
-    /// Reports whether strict decoding rejected the input as invalid UTF-8.
+    /// Reports whether the byte reader rejected invalid UTF-8.
     pub fn saw_invalid_utf8(&self) -> bool {
         self.invalid_utf8.load(Ordering::Relaxed)
     }
@@ -223,11 +222,9 @@ impl Window {
 }
 
 /// Decodes input bytes to text on the way to the decoder, recording each line
-/// it hands over. Strict decoding refuses to substitute U+FFFD, the way Node's
-/// fatal `TextDecoder` does; `--no-strict` replaces ill-formed bytes instead.
+/// it hands over. Grammar recovery never changes byte validation.
 pub struct TextReader {
     inner: Box<dyn Read + Send>,
-    strict: bool,
     recorder: Arc<Recorder>,
     pending: Vec<u8>,
     ready: VecDeque<u8>,
@@ -243,59 +240,26 @@ impl TextReader {
         } else {
             self.pending.extend_from_slice(&chunk[..read]);
         }
-        self.transcode()
-    }
 
-    fn transcode(&mut self) -> io::Result<()> {
-        let mut pending = std::mem::take(&mut self.pending);
-        let result = self.transcode_pending(&mut pending);
-        self.pending = pending;
-
+        let text = match std::str::from_utf8(&self.pending) {
+            Ok(text) => text,
+            // Retain the unfinished character until the next read. At EOF
+            // even a partial sequence must fail.
+            Err(error) if error.error_len().is_none() && !self.at_eof => {
+                std::str::from_utf8(&self.pending[..error.valid_up_to()]).expect("valid prefix")
+            }
+            Err(_) => {
+                self.recorder.invalid_utf8.store(true, Ordering::Relaxed);
+                return Err(io::Error::new(io::ErrorKind::InvalidData, INVALID_UTF8));
+            }
+        };
+        self.recorder.record(text);
+        self.ready.extend(text.as_bytes());
+        self.pending.drain(..text.len());
         if self.at_eof {
             self.recorder.finish();
         }
-        result
-    }
-
-    fn transcode_pending(&mut self, pending: &mut Vec<u8>) -> io::Result<()> {
-        loop {
-            match std::str::from_utf8(pending) {
-                Ok(text) => {
-                    self.emit(text);
-                    pending.clear();
-                    return Ok(());
-                }
-                Err(error) => {
-                    let valid = error.valid_up_to();
-                    // An incomplete trailing sequence is only ill-formed once
-                    // no further byte can complete it.
-                    let width = error.error_len().or_else(|| self.at_eof.then_some(1));
-                    self.emit(std::str::from_utf8(&pending[..valid]).expect("prefix is valid"));
-
-                    let Some(width) = width else {
-                        pending.drain(..valid);
-                        return Ok(());
-                    };
-                    if self.strict {
-                        self.recorder.invalid_utf8.store(true, Ordering::Relaxed);
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "input is not valid UTF-8",
-                        ));
-                    }
-                    pending.drain(..valid + width);
-                    self.emit("\u{FFFD}");
-                }
-            }
-        }
-    }
-
-    fn emit(&mut self, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        self.recorder.record(text);
-        self.ready.extend(text.as_bytes());
+        Ok(())
     }
 }
 

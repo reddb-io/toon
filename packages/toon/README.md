@@ -139,7 +139,8 @@ person:
 round-trip true
 ```
 
-- `strict` is on by default. Turning it off takes the last write for a duplicate key instead of raising.
+- `strict` is on by default. With `--no-strict`, the TypeScript and Rust `toon` CLIs write each JSON key once, using its last value at the position of its first occurrence. They retain the fields of open objects until those objects close. A top-level array can still stream one row at a time.
+- Both CLIs require valid UTF-8 in TOON and JSON, including with `--no-strict` and `--check`. When a conversion fails, an existing `--output` file stays intact. When piping to another program, check the exit status before using the result because stdout may already contain earlier batches.
 
 ```js
 import { decode } from '@reddb-io/toon'
