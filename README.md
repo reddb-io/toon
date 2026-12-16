@@ -50,6 +50,10 @@ The root README is a hub, not the normative spec. Use these documents for detail
 This repository pins the official **TOON v4.1.1** specification as its baseline
 and layers a set of opt-in extensions on top of it.
 
+Use [the canonical profile](docs/toon-reddb-spec.md#choosing-a-profile) for
+new standard integrations. Both `toon` CLIs and `tq` accept `--profile canonical`
+or `--profile reddb`. The default keeps historical RedDB files readable.
+
 - [Official TOON baseline](docs/toon-official-spec.md): the pinned upstream release, API boundaries, frontier status, and executable evidence.
 - [RedDB TOON extensions](docs/toon-reddb-spec.md): userland features layered on v4.1, with each decode/encode opt-in and fallback rule stated explicitly.
 - [TOONL RedDB spec](docs/toonl-reddb-spec.md): append-only stream grammar and reader/writer behavior.

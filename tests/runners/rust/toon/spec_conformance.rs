@@ -412,6 +412,7 @@ fn encode_options(options: Option<&Json>) -> EncodeOptions {
         return defaults;
     };
     EncodeOptions {
+        profile: defaults.profile,
         delimiter: options
             .get("delimiter")
             .and_then(Json::as_str)

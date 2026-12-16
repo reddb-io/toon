@@ -13,6 +13,7 @@ OPTIONS
   -d, --decode           Decode TOON to JSON (auto-detected by default)
       --delimiter <c>    Delimiter for rows and inline arrays: comma (,), tab (\t), or pipe (|)
       --indent <number>  Indentation size (default: 2)
+      --profile <name>   TOON syntax: canonical or reddb (default: reddb)
       --strict           Strict decode validation (disable with --no-strict)
       --stats            Show token statistics
       --check            Validate the input without writing any output

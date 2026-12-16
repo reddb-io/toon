@@ -10,9 +10,9 @@ over **TOON**, the Token-Oriented Object Notation. TOON is the work of the
 Schopplich, released under the MIT License; we are grateful for a base
 specification that is deterministic, minimally-quoted, and clean enough that our
 additions can be explicit and lossless. Nothing here replaces the official
-**TOON v4.1** specification or changes its meaning. Primitive-array and
-object-array wires fail closed against a strict spec-only decoder; cyclic wire
-instead has a safe literal v4.1 reading and is reconstructed only on opt-in.
+**TOON v4.1** specification. A strict parser can give an extension marker
+a different, valid meaning. The profile is part of the producer and consumer
+contract.
 The default encoder output is canonical TOON v4.1. Our thanks to the toon-format
 team for the standard this document builds on.
 
@@ -69,42 +69,79 @@ tabular headers (nested field groups, RFC spec#46) and keyed-map collapse (keyed
 tabular form, RFC spec#57) — so those are now part of the baseline rather than
 reddb additions.
 
-Unless explicitly stated in this document, **TOON v4.1 governs**. This document
-changes no v4.1 semantics: every valid v4.1 document decodes here with identical
-meaning, and the **default encoder output is canonical TOON v4.1, byte-identical
-to a spec-only implementation** — the surviving extensions below never appear in
-output unless explicitly enabled.
+The default encoder writes standard TOON. Readers preserve historical RedDB
+syntax unless the caller selects the canonical profile.
 
 ## The extension model
 
-The userland features have explicit, per-feature boundaries:
+### Choosing a profile
 
-- **Primitive-array and object-array decoding is enabled by default.** Their
-  nonstandard forms fail closed when extension handling is disabled.
-- **Cyclic reconstruction is opt-in.** Without the option, its ordinary v4.1
-  object wire decodes literally and preserves data without reconstructing the
-  source event array.
-- **Encoding is opt-in.** An encoder MUST NOT emit an extended form unless the
-  caller enabled it. With no options set, output is canonical v4.1.
-- **Strict behavior is explicit.** The surviving fail-closed extensions
-  (primitive-array columns and object-array columns) express forms that are
-  syntax errors for a spec-only v4.1 decoder, so a document using them is
-  rejected rather than misread. (Nested tabular headers and keyed-map collapse
-  are no longer fail-closed extensions: their forms were absorbed into the
-  official spec at v4.0 and a conformant v4.1 decoder reads them natively.)
-  Cyclic discriminated arrays deliberately use ordinary TOON syntax; a strict
-  v4.1 decoder reads the literal grouped object and does not reconstruct the
-  source array.
-- **Lossless round-trip, unconditionally.** `decode(encode(x, opts)) == x` for
-  every JSON value `x` and every combination of extension options. Values that do
-  not fit an extension's eligibility rule fall back to standard TOON v4.1 forms.
+Select the profile from the tool contract or batch metadata before reading.
+Use `canonical` for new integrations with standard TOON consumers. Use `reddb`
+for historical RedDB data. Omitting the profile retains the RedDB behavior.
+Unknown profile names are errors. Strictness controls validation independently.
 
-Keeping encoding opt-in guarantees that a pipeline cannot accidentally emit a
-userland wire. For primitive and object array columns, fail-closed rather than
-fail-open is the safety property: a spec-only decoder errors instead of quietly
-reading a different shape. The cyclic safety property is explicit literal read:
-the default reader sees the grouped metadata object, not the reconstructed event
-array.
+```text
+[1]{id,tags[;]}:
+  1,a;b
+```
+
+| Profile | First row in either strictness mode |
+| --- | --- |
+| `canonical` | `{"id":1,"tags[;]":"a;b"}` |
+| `reddb` | `{"id":1,"tags":["a","b"]}` |
+
+Quoting `"tags[;]"` makes the name literal in both profiles. The canonical
+reader treats brackets in field names as text and applies ordinary delimiter
+rules. It supports standard nested field groups and keyed tables. It never
+infers child tables, fixed-width columns or lists, and leaves cyclic metadata
+literal. The canonical encoder ignores all three extension flags.
+
+The RedDB reader recognizes array columns, matrices and child tables by
+default. Cyclic reconstruction requires the explicit cyclic option on a
+whole-value reader. Event streams expose the literal object. Each extension
+also requires its own encoder flag. Both `toon` CLIs write standard TOON.
+Use the APIs or `tq` to request extended output.
+
+```ts
+const rows = decode(input, { profile: 'reddb', strict: true })
+const document = encode(rows, { profile: 'canonical' })
+```
+
+```rust
+use reddb_io_toon::{decode_with_options, encode_with_options, DecodeOptions, EncodeOptions, ToonProfile};
+
+let rows = decode_with_options(input, &DecodeOptions {
+    profile: ToonProfile::RedDb, ..Default::default()
+})?;
+let document = encode_with_options(&rows, EncodeOptions {
+    profile: ToonProfile::Canonical, ..Default::default()
+})?;
+```
+
+Existing Rust struct literals that list every option need the new `profile`
+field or `..Default::default()`.
+
+```sh
+toon --profile canonical --check -d input.toon
+toon --profile reddb -d archive.toon
+tq --profile canonical -p toon -o json '.' input.toon
+tq check --profile reddb -p toon archive.toon
+```
+
+For unknown origins, keep the original bytes. Compare both readings offline
+with `node scripts/compare-toon-profiles.mjs file.toon` after building the TS
+package. A mismatch or rejection requires review. Matching values alone cannot
+prove the origin, especially for cyclic arrays. Verify types against the schema
+before converting a copy and re-reading it with the destination profile.
+Never retry a failed production read under another profile.
+
+TOONL keeps its own record grammar. Read tagged lanes in arrival order with
+`decodeLines` or `ToonlReader`. `parseRecords` groups rows by lane.
+`closeTransformInterleaved` preserves run order. Send each closed document
+separately. A single-header cursor cannot represent several tagged schemas.
+For tagged logs, replay the unchanged prefix against a durable sequence number
+and acknowledge only complete rows.
 
 ### Enabling emission, per surface
 

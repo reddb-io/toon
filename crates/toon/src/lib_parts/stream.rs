@@ -26,6 +26,8 @@ pub enum ToonEvent {
 
 #[derive(Debug, Clone)]
 pub struct DecodeStreamOptions {
+    /// TOON syntax, independent of strict validation.
+    pub profile: ToonProfile,
     /// Spaces per indentation level. Must be at least one.
     pub indent: usize,
     pub strict: bool,
@@ -46,6 +48,7 @@ pub struct DecodeStreamOptions {
 impl Default for DecodeStreamOptions {
     fn default() -> Self {
         Self {
+            profile: ToonProfile::default(),
             indent: DEFAULT_INDENT,
             strict: true,
             cyclic_discriminated_arrays: false,
@@ -61,6 +64,7 @@ impl Default for DecodeStreamOptions {
 struct StreamCtx {
     indent_size: usize,
     strict: bool,
+    extensions: bool,
     object_array_columns: bool,
     max_depth: usize,
     max_input_bytes: usize,
@@ -74,6 +78,7 @@ impl StreamCtx {
         Self {
             indent_size: options.indent,
             strict: options.strict,
+            extensions: options.profile == ToonProfile::RedDb,
             object_array_columns: options.object_array_columns,
             max_depth: options.max_depth,
             max_input_bytes: options.max_input_bytes,
@@ -253,7 +258,7 @@ impl fmt::Display for DeclaredLength {
 
 /// §5.2 classifies headers by the first unquoted bracket and colon.
 /// Once recognized, a malformed header is an error in either mode.
-fn parse_stream_header(content: &str, line: usize) -> Result<Option<StreamHeader>, ParseError> {
+fn parse_stream_header(content: &str, line: usize, extensions: bool) -> Result<Option<StreamHeader>, ParseError> {
     let bracket = match find_unquoted(content, '[') {
         Some(index) => index,
         None => return Ok(None),
@@ -299,7 +304,7 @@ fn parse_stream_header(content: &str, line: usize) -> Result<Option<StreamHeader
     let mut fields = None;
     if rest.starts_with('{') {
         let end_brace = match_stream_brace(rest, line)?;
-        fields = Some(parse_stream_field_list(&rest[1..end_brace], delimiter, line, None)?);
+        fields = Some(parse_stream_field_list(&rest[1..end_brace], delimiter, line, extensions, None)?);
         rest = &rest[end_brace + 1..];
     }
     if keyed && fields.is_none() {
@@ -695,7 +700,7 @@ fn decode_events_into<R: BufRead, S: EventSink>(
     }
 
     let header = check_header_limits(
-        parse_stream_header(&first.content, first.number)?,
+        parse_stream_header(&first.content, first.number, ctx.extensions)?,
         first.number,
         ctx,
     )?;
@@ -813,7 +818,7 @@ fn emit_entry<R: BufRead, S: EventSink>(
     seen: &mut HashSet<String>,
     out: &mut S,
 ) -> Result<(), ParseError> {
-    let header = check_header_limits(parse_stream_header(content, line.number)?, line.number, ctx)?;
+    let header = check_header_limits(parse_stream_header(content, line.number, ctx.extensions)?, line.number, ctx)?;
     if let Some(header) = header {
         let key = header.key.as_ref().ok_or_else(|| {
             stream_error(
@@ -892,7 +897,7 @@ fn emit_array<R: BufRead, S: EventSink>(
 
     if let Some(fields) = &info.fields {
         assert_no_duplicate_stream_fields(fields, header.number, ctx)?;
-        if has_complex_stream_fields(fields) {
+        if ctx.extensions && has_complex_stream_fields(fields) {
             return emit_complex_tabular_rows(reader, header, info, fields, ctx, out);
         }
         return emit_tabular_rows(reader, header, info, fields, ctx, out);
@@ -974,7 +979,7 @@ fn emit_list_item<R: BufRead, S: EventSink>(
         return Ok(());
     }
 
-    let header = check_header_limits(parse_stream_header(&trimmed, line.number)?, line.number, ctx)?;
+    let header = check_header_limits(parse_stream_header(&trimmed, line.number, ctx.extensions)?, line.number, ctx)?;
 
     if let Some(header) = &header {
         if header.key.is_none() {

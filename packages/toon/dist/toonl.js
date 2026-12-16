@@ -742,13 +742,13 @@ export function recordTransform(fn, options) {
         },
     });
 }
-/** Converts a whole JSON document string to canonical TOON. */
-export function jsonToToon(input) {
-    return encode(JSON.parse(input));
+/** Converts a whole JSON document string to TOON. */
+export function jsonToToon(input, options) {
+    return encode(JSON.parse(input), options);
 }
 /** Converts a whole TOON document string to compact JSON. */
-export function toonToJson(input) {
-    return JSON.stringify(decodeValue(input));
+export function toonToJson(input, options) {
+    return JSON.stringify(decodeValue(input, options));
 }
 // ---------------------------------------------------------------------------
 // Encoding

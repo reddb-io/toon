@@ -4,6 +4,7 @@
  * each opened by a `[<delim?>]{fields}:` header, filled with one row per line,
  * and optionally closed by a `[=N]` trailer that asserts the row count.
  */
+import type { DecodeOptions, EncodeOptions } from './types.js';
 export declare function parseStream(input: any): {
     delimiter: any;
     fields: any;
@@ -48,10 +49,10 @@ export declare function ToonlToJsonl(): import("stream/web").TransformStream<any
  * to drop a record; schema rotation is handled by the output encoder.
  */
 export declare function recordTransform(fn: any, options: any): import("stream/web").TransformStream<any, any>;
-/** Converts a whole JSON document string to canonical TOON. */
-export declare function jsonToToon(input: any): string;
+/** Converts a whole JSON document string to TOON. */
+export declare function jsonToToon(input: any, options?: EncodeOptions): string;
 /** Converts a whole TOON document string to compact JSON. */
-export declare function toonToJson(input: any): string;
+export declare function toonToJson(input: any, options?: DecodeOptions): string;
 /** A single TOONL segment: fixed schema, rows appended, closed by a trailer. */
 export declare class ToonlEncoder {
     #private;

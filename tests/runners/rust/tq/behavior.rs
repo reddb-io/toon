@@ -982,6 +982,59 @@ fn temp_file(name: &str) -> std::path::PathBuf {
     ))
 }
 
+#[test]
+fn profiles_select_toon_syntax_for_reads_writes_and_check() {
+    let input = "[1]{id,tags[;]}:\n  1,a;b\n";
+    let canonical = r#"[{"id":1,"tags[;]":"a;b"}]"#;
+    let reddb = r#"[{"id":1,"tags":["a","b"]}]"#;
+    for (profile, expected) in [("canonical", canonical), ("reddb", reddb)] {
+        for mode in ["--strict", "--no-strict"] {
+            let output = run_tq(
+                &[
+                    "--profile",
+                    profile,
+                    mode,
+                    "-p",
+                    "toon",
+                    "-o",
+                    "json",
+                    "-c",
+                    ".",
+                ],
+                input,
+            );
+            assert!(output.status.success());
+            assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), expected);
+        }
+        let output = run_tq(
+            &[
+                "--profile",
+                profile,
+                "--primitive-array-columns",
+                "-p",
+                "json",
+                "-o",
+                "toon",
+                ".",
+            ],
+            reddb,
+        );
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .contains("tags[;]"),
+            profile == "reddb"
+        );
+        let check = run_tq(
+            &["check", "-p", "toon", &format!("--profile={profile}")],
+            "[1]{v[2]}:\n  1,2\n",
+        );
+        assert_eq!(check.status.success(), profile == "reddb");
+    }
+    assert_error(&["--profile", "bad", "."], input, "Invalid profile");
+}
+
 fn run_tq(args: &[&str], stdin: &str) -> std::process::Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_tq"))
         .args(args)

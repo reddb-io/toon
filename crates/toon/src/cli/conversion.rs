@@ -24,6 +24,7 @@ pub struct Conversion {
     pub input: InputSource,
     pub output: Option<PathBuf>,
     pub indent_size: usize,
+    pub profile: crate::ToonProfile,
 }
 
 pub fn encode_to_toon(
@@ -39,6 +40,7 @@ pub fn encode_to_toon(
     let toon = encode_with_options(
         &value,
         EncodeOptions {
+            profile: config.profile,
             delimiter,
             indent_size: config.indent_size,
             ..EncodeOptions::default()
@@ -67,6 +69,7 @@ pub fn decode_to_json(
     let events = decode_event_reader(
         reader,
         &DecodeStreamOptions {
+            profile: config.profile,
             indent: config.indent_size,
             strict,
             ..DecodeStreamOptions::default()
@@ -108,6 +111,7 @@ pub fn check_input(
         let events = decode_event_reader(
             reader,
             &DecodeStreamOptions {
+                profile: config.profile,
                 indent: config.indent_size,
                 strict,
                 ..DecodeStreamOptions::default()
@@ -126,6 +130,7 @@ pub fn check_input(
     encode_with_options(
         &value,
         EncodeOptions {
+            profile: config.profile,
             delimiter,
             indent_size: config.indent_size,
             ..EncodeOptions::default()

@@ -4,9 +4,10 @@
 
 Rust parser, serializer, document model, encode extensions, and TOONL v0.2 stream utilities for TOON v4.1.
 
-TOON v4.1 is the only codec. Every entry point — the suffix-free API and the
-common `Value`, `Document`, and `Array` methods alike — decodes and encodes
-canonical v4.1.
+Set `profile: ToonProfile::Canonical` in `DecodeOptions` and `EncodeOptions`
+for standard TOON. `ToonProfile::RedDb` preserves historical reading by
+default. Existing struct literals can use `..Default::default()` to supply
+the new field. See [Choosing a profile](../../docs/toon-reddb-spec.md#choosing-a-profile).
 
 ```toml
 [dependencies]

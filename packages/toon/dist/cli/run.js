@@ -33,24 +33,29 @@ export async function runCli(argv, io) {
             throw new CliError(`Invalid indent value: ${args.indent}`);
         }
         const delimiter = resolveDelimiter(args.delimiter);
+        const { profile } = args;
+        if (profile !== 'canonical' && profile !== 'reddb') {
+            throw new CliError('Invalid profile. Expected canonical or reddb');
+        }
         const mode = detectMode(input, args.encode, args.decode);
         if (args.check) {
             if (output)
                 throw new CliError('--check writes no output; drop --output');
-            await checkInput({ input, mode, delimiter, indentSize, strict: args.strict, io });
+            await checkInput({ input, mode, profile, delimiter, indentSize, strict: args.strict, io });
         }
         else if (mode === 'encode') {
             await encodeToToon({
                 input,
                 output,
                 delimiter,
+                profile,
                 indentSize,
                 shouldPrintStats: args.stats,
                 io,
             });
         }
         else {
-            await decodeToJson({ input, output, indentSize, strict: args.strict, io });
+            await decodeToJson({ input, output, profile, indentSize, strict: args.strict, io });
         }
         return 0;
     }

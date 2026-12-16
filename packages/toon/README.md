@@ -4,6 +4,10 @@
 
 TOON v4.1 parser and serializer, plus TOONL v0.2 append-only streaming, in dependency-free ESM.
 
+Use `decode(text, { profile: 'canonical' })` and `encode(value, { profile: 'canonical' })`
+for standard TOON. The default `'reddb'` preserves historical files. Both
+profiles support `strict` and `--no-strict`. See [Choosing a profile](../../docs/toon-reddb-spec.md#choosing-a-profile).
+
 TOON ([Token-Oriented Object Notation](https://github.com/toon-format/spec)) is JSON's data model in a compact model-facing layout. This package decodes TOON to plain JSON values and encodes them back to canonical TOON. It also implements the reddb-io opt-in extensions specified in [`docs/toon-reddb-spec.md`](../../docs/toon-reddb-spec.md) and the TOONL streaming layer specified in [`docs/toonl-reddb-spec.md`](../../docs/toonl-reddb-spec.md).
 
 The runtime has zero dependencies. TypeScript sources are compiled into the

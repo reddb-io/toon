@@ -16,6 +16,7 @@ import { ToonDecodeError, ToonError, toonError } from '../errors.js';
 import { findUnquoted, isKeyValueContent, isTabularRow, parseQuotedString, parseScalar, splitCells, trimSpaces } from '../lexical.js';
 import { DEFAULT_MAX_DEPTH } from '../constants.js';
 import { resolveIndentSize } from '../indent.js';
+import { resolveProfile } from '../profile.js';
 import { emitExtensionRows, } from './extension_events.js';
 /** A full-line comment: only U+0020 spaces before `#` (§5.1). */
 function isCommentLine(raw) {
@@ -121,7 +122,7 @@ async function* classifyLinesAsync(source, classifier) {
 const LENGTH_RE = /^(0|[1-9]\d*)$/;
 /** §5.2 classifies headers by the first unquoted bracket and colon.
  * Once recognized, a malformed header is an error in either mode. */
-function parseHeader(content, line) {
+function parseHeader(content, line, extensions) {
     const bracket = findUnquoted(content, '[');
     if (bracket === -1)
         return null;
@@ -161,7 +162,7 @@ function parseHeader(content, line) {
     let fields;
     if (rest.startsWith('{')) {
         const endBrace = matchBrace(rest, line);
-        fields = parseFieldList(rest.slice(1, endBrace), delimiter, line);
+        fields = parseFieldList(rest.slice(1, endBrace), delimiter, line, extensions);
         rest = rest.slice(endBrace + 1);
     }
     if (keyed && fields === undefined) {
@@ -208,7 +209,7 @@ function matchBrace(text, line) {
     }
     throw toonError(line, 'malformed tabular header fields');
 }
-function parseFieldList(text, activeDelimiter, line, parentDelimiter) {
+function parseFieldList(text, activeDelimiter, line, extensions, parentDelimiter) {
     let delimiter = parentDelimiter ?? activeDelimiter;
     const entries = [];
     let start = 0;
@@ -216,7 +217,7 @@ function parseFieldList(text, activeDelimiter, line, parentDelimiter) {
     let bracketDepth = 0;
     let inQuotes = false;
     const push = (chunk) => {
-        entries.push(parseFieldEntry(chunk, delimiter, activeDelimiter, line));
+        entries.push(parseFieldEntry(chunk, delimiter, activeDelimiter, line, extensions));
     };
     for (let i = 0; i < text.length; i++) {
         const ch = text[i];
@@ -233,14 +234,14 @@ function parseFieldList(text, activeDelimiter, line, parentDelimiter) {
             braceDepth++;
         else if (ch === '}')
             braceDepth--;
-        else if (ch === '[')
+        else if (extensions && ch === '[')
             bracketDepth++;
-        else if (ch === ']')
+        else if (extensions && ch === ']')
             bracketDepth--;
         else if (braceDepth === 0 && bracketDepth === 0 && (ch === ',' || ch === '|' || ch === '\t')) {
             // Older RedDB extension lists can use commas even with pipe or tab
             // rows. Only the first top-level separator can select that spelling.
-            if (parentDelimiter === undefined && start === 0 && ch === ',')
+            if (extensions && parentDelimiter === undefined && start === 0 && ch === ',')
                 delimiter = ',';
             if (ch !== delimiter)
                 throw toonError(line, 'header delimiter mismatch');
@@ -255,12 +256,12 @@ function parseFieldList(text, activeDelimiter, line, parentDelimiter) {
     }
     return entries;
 }
-function parseFieldEntry(chunk, delimiter, activeDelimiter, line) {
+function parseFieldEntry(chunk, delimiter, activeDelimiter, line, extensions) {
     const trimmed = trimSpaces(chunk);
     if (trimmed === '')
         throw toonError(line, 'empty field entry in header');
     const brace = findUnquoted(trimmed, '{');
-    const bracket = findUnquoted(trimmed, '[');
+    const bracket = extensions ? findUnquoted(trimmed, '[') : -1;
     const marker = brace === -1 ? bracket : bracket === -1 ? brace : Math.min(brace, bracket);
     if (marker === -1) {
         return { name: decodeKey(trimmed, line) };
@@ -298,7 +299,7 @@ function parseFieldEntry(chunk, delimiter, activeDelimiter, line) {
         // is malformed.
         throw toonError(line, delimiter === activeDelimiter ? 'empty field entry in header' : 'invalid array header');
     }
-    const children = parseFieldList(trimmed.slice(brace + 1, end), activeDelimiter, line, delimiter);
+    const children = parseFieldList(trimmed.slice(brace + 1, end), activeDelimiter, line, extensions, delimiter);
     return { name, children };
 }
 function countLeaves(fields) {
@@ -377,10 +378,12 @@ function decodeKey(token, line) {
     return token.startsWith('"') ? parseQuotedString(token, line) : token;
 }
 function decodeContext(options) {
+    const extensions = resolveProfile(options?.profile) === 'reddb';
     return {
+        extensions,
         indentSize: resolveIndentSize(options),
         strict: options?.strict ?? true,
-        objectArrayColumns: options?.objectArrayColumns ?? true,
+        objectArrayColumns: extensions && (options?.objectArrayColumns ?? true),
         maxDepth: resolveLimit(options?.maxDepth ?? DEFAULT_MAX_DEPTH),
         maxInputBytes: resolveLimit(options?.maxInputBytes ?? 0),
         maxArrayLength: resolveLimit(options?.maxArrayLength ?? 0),
@@ -439,7 +442,7 @@ function* parseEvents(ctx) {
         yield* expectEndOfDocument(reader);
         return;
     }
-    const header = parseHeader(first.content, first.number);
+    const header = parseHeader(first.content, first.number, ctx.extensions);
     if (header !== null) {
         assertHeaderDepth(header.fields, first.number, ctx);
         assertHeaderLimits(header, first.number, ctx);
@@ -493,7 +496,7 @@ function* emitObject(reader, minimum, startLine, ctx) {
 }
 /** One object entry whose content sits at `depth` (possibly carried on a hyphen line, §10). */
 function* emitEntry(reader, line, content, depth, ctx, seen) {
-    const header = parseHeader(content, line.number);
+    const header = parseHeader(content, line.number, ctx.extensions);
     if (header !== null) {
         assertHeaderDepth(header.fields, line.number, ctx);
         assertHeaderLimits(header, line.number, ctx);
@@ -629,7 +632,7 @@ function* emitListItem(reader, line, ctx) {
         yield { type: 'endArray', line: line.number };
         return;
     }
-    const header = parseHeader(trimmed, line.number);
+    const header = parseHeader(trimmed, line.number, ctx.extensions);
     if (header !== null)
         assertHeaderLimits(header, line.number, ctx);
     if (header !== null && header.key === undefined) {

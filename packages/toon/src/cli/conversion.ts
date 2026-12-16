@@ -8,6 +8,7 @@ import * as path from 'node:path'
 
 import { decodeStream } from '../decode/stream.js'
 import { encode, encodeLines } from '../encode/serialize.js'
+import type { ToonProfile } from '../profile.js'
 import { CliError } from './errors.js'
 import {
   type CliIo,
@@ -24,6 +25,7 @@ export interface ConversionConfig {
   input: InputSource
   output?: string
   indentSize: number
+  profile: ToonProfile
   io: CliIo
 }
 
@@ -34,7 +36,7 @@ export async function encodeToToon(
   const jsonContent = await readInput(config.input, io)
   const data = parseJson(jsonContent)
 
-  const encodeOptions = { delimiter: config.delimiter, indentSize: config.indentSize }
+  const encodeOptions = { profile: config.profile, delimiter: config.delimiter, indentSize: config.indentSize }
 
   if (!config.shouldPrintStats) {
     await writeStream(encodeLines(data, encodeOptions), {
@@ -61,6 +63,7 @@ export async function decodeToJson(config: ConversionConfig & { strict: boolean 
   const { io } = config
   const lineSource = readLinesFromSource(config.input, io)
   const events = decodeStream(lineSource, {
+    profile: config.profile,
     indentSize: config.indentSize,
     strict: config.strict,
   })
@@ -84,6 +87,7 @@ export async function checkInput(config: {
   input: InputSource
   mode: 'encode' | 'decode'
   delimiter: ',' | '|' | '\t'
+  profile: ToonProfile
   indentSize: number
   strict: boolean
   io: CliIo
@@ -93,7 +97,7 @@ export async function checkInput(config: {
 
   if (config.mode === 'decode') {
     const lineSource = readLinesFromSource(config.input, io)
-    const events = decodeStream(lineSource, { indentSize: config.indentSize, strict: config.strict })
+    const events = decodeStream(lineSource, { profile: config.profile, indentSize: config.indentSize, strict: config.strict })
     for await (const _event of events) {
       // Draining the stream is the validation; nothing is kept.
     }
@@ -102,7 +106,7 @@ export async function checkInput(config: {
   }
 
   const data = parseJson(await readInput(config.input, io))
-  for (const _line of encodeLines(data, { delimiter: config.delimiter, indentSize: config.indentSize })) {
+  for (const _line of encodeLines(data, { profile: config.profile, delimiter: config.delimiter, indentSize: config.indentSize })) {
     // Encoding proves the value fits TOON; the lines are discarded.
   }
   io.stderr(`✔ Valid JSON \`${label}\`\n`)

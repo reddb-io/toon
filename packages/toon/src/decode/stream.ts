@@ -18,6 +18,7 @@ import { ToonDecodeError, ToonError, toonError } from '../errors.js'
 import { findUnquoted, isKeyValueContent, isTabularRow, parseQuotedString, parseScalar, splitCells, trimSpaces } from '../lexical.js'
 import { DEFAULT_MAX_DEPTH } from '../constants.js'
 import { resolveIndentSize } from '../indent.js'
+import { resolveProfile, type ToonProfile } from '../profile.js'
 import {
   emitExtensionRows,
   type ExtensionFieldNode,
@@ -25,6 +26,8 @@ import {
 } from './extension_events.js'
 
 export interface DecodeStreamOptions {
+  /** TOON syntax, independent of strict validation. Defaults to 'reddb'. */
+  profile?: ToonProfile
   /** @deprecated Use indentSize. */
   indent?: number
   /** Positive integer spaces per nesting level. Defaults to 2. */
@@ -44,6 +47,7 @@ export interface DecodeStreamOptions {
 interface Ctx {
   indentSize: number
   strict: boolean
+  extensions: boolean
   objectArrayColumns: boolean
   maxDepth: number
   /** 0 = unlimited, like the other limits. */
@@ -181,7 +185,7 @@ const LENGTH_RE = /^(0|[1-9]\d*)$/
 
 /** §5.2 classifies headers by the first unquoted bracket and colon.
  * Once recognized, a malformed header is an error in either mode. */
-function parseHeader(content: string, line: number): Header | null {
+function parseHeader(content: string, line: number, extensions: boolean): Header | null {
   const bracket = findUnquoted(content, '[')
   if (bracket === -1) return null
   const colon = findUnquoted(content, ':')
@@ -218,7 +222,7 @@ function parseHeader(content: string, line: number): Header | null {
   let fields: FieldNode[] | undefined
   if (rest.startsWith('{')) {
     const endBrace = matchBrace(rest, line)
-    fields = parseFieldList(rest.slice(1, endBrace), delimiter, line)
+    fields = parseFieldList(rest.slice(1, endBrace), delimiter, line, extensions)
     rest = rest.slice(endBrace + 1)
   }
   if (keyed && fields === undefined) {
@@ -265,6 +269,7 @@ function parseFieldList(
   text: string,
   activeDelimiter: string,
   line: number,
+  extensions: boolean,
   parentDelimiter?: string,
 ): FieldNode[] {
   let delimiter = parentDelimiter ?? activeDelimiter
@@ -274,7 +279,7 @@ function parseFieldList(
   let bracketDepth = 0
   let inQuotes = false
   const push = (chunk: string): void => {
-    entries.push(parseFieldEntry(chunk, delimiter, activeDelimiter, line))
+    entries.push(parseFieldEntry(chunk, delimiter, activeDelimiter, line, extensions))
   }
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]
@@ -286,12 +291,12 @@ function parseFieldList(
     if (ch === '"') inQuotes = true
     else if (ch === '{') braceDepth++
     else if (ch === '}') braceDepth--
-    else if (ch === '[') bracketDepth++
-    else if (ch === ']') bracketDepth--
+    else if (extensions && ch === '[') bracketDepth++
+    else if (extensions && ch === ']') bracketDepth--
     else if (braceDepth === 0 && bracketDepth === 0 && (ch === ',' || ch === '|' || ch === '\t')) {
       // Older RedDB extension lists can use commas even with pipe or tab
       // rows. Only the first top-level separator can select that spelling.
-      if (parentDelimiter === undefined && start === 0 && ch === ',') delimiter = ','
+      if (extensions && parentDelimiter === undefined && start === 0 && ch === ',') delimiter = ','
       if (ch !== delimiter) throw toonError(line, 'header delimiter mismatch')
       push(text.slice(start, i))
       start = i + 1
@@ -310,11 +315,12 @@ function parseFieldEntry(
   delimiter: string,
   activeDelimiter: string,
   line: number,
+  extensions: boolean,
 ): FieldNode {
   const trimmed = trimSpaces(chunk)
   if (trimmed === '') throw toonError(line, 'empty field entry in header')
   const brace = findUnquoted(trimmed, '{')
-  const bracket = findUnquoted(trimmed, '[')
+  const bracket = extensions ? findUnquoted(trimmed, '[') : -1
   const marker = brace === -1 ? bracket : bracket === -1 ? brace : Math.min(brace, bracket)
   if (marker === -1) {
     return { name: decodeKey(trimmed, line) }
@@ -352,7 +358,7 @@ function parseFieldEntry(
     // is malformed.
     throw toonError(line, delimiter === activeDelimiter ? 'empty field entry in header' : 'invalid array header')
   }
-  const children = parseFieldList(trimmed.slice(brace + 1, end), activeDelimiter, line, delimiter)
+  const children = parseFieldList(trimmed.slice(brace + 1, end), activeDelimiter, line, extensions, delimiter)
   return { name, children }
 }
 
@@ -438,10 +444,12 @@ function decodeKey(token: string, line: number): string {
 }
 
 function decodeContext(options?: DecodeStreamOptions): Ctx {
+  const extensions = resolveProfile(options?.profile) === 'reddb'
   return {
+    extensions,
     indentSize: resolveIndentSize(options),
     strict: options?.strict ?? true,
-    objectArrayColumns: options?.objectArrayColumns ?? true,
+    objectArrayColumns: extensions && (options?.objectArrayColumns ?? true),
     maxDepth: resolveLimit(options?.maxDepth ?? DEFAULT_MAX_DEPTH),
     maxInputBytes: resolveLimit(options?.maxInputBytes ?? 0),
     maxArrayLength: resolveLimit(options?.maxArrayLength ?? 0),
@@ -503,7 +511,7 @@ function* parseEvents(ctx: Ctx): ParserGenerator {
     return
   }
 
-  const header = parseHeader(first.content, first.number)
+  const header = parseHeader(first.content, first.number, ctx.extensions)
   if (header !== null) {
     assertHeaderDepth(header.fields, first.number, ctx)
     assertHeaderLimits(header, first.number, ctx)
@@ -571,7 +579,7 @@ function* emitEntry(
   ctx: Ctx,
   seen: Set<string>,
 ): ParserGenerator {
-  const header = parseHeader(content, line.number)
+  const header = parseHeader(content, line.number, ctx.extensions)
   if (header !== null) {
     assertHeaderDepth(header.fields, line.number, ctx)
     assertHeaderLimits(header, line.number, ctx)
@@ -723,7 +731,7 @@ function* emitListItem(reader: Reader, line: Line, ctx: Ctx): ParserGenerator {
     return
   }
 
-  const header = parseHeader(trimmed, line.number)
+  const header = parseHeader(trimmed, line.number, ctx.extensions)
   if (header !== null) assertHeaderLimits(header, line.number, ctx)
   if (header !== null && header.key === undefined) {
     assertHeaderDepth(header.fields, line.number, ctx)

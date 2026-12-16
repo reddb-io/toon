@@ -20,11 +20,16 @@ cargo install reddb-io-tq --version 0.20.0
 ## Usage
 
 ```text
-tq [-p toon|json|toonl|yaml|yml|xml] [-o toon|json|toonl|xml] [-r] [-c] [-j] [-S] [-e] [-n|--null-input] [-s|--slurp] [-R|--raw-input] [--arg name value] [--argjson name json] [--stats] [--strict|--no-strict] [--delimiter comma|tab|pipe] [--primitive-array-columns] [--object-array-columns] [--cyclic-discriminated-arrays] <query> [file]
+tq [-p toon|json|toonl|yaml|yml|xml] [-o toon|json|toonl|xml] [-r] [-c] [-j] [-S] [-e] [-n|--null-input] [-s|--slurp] [-R|--raw-input] [--arg name value] [--argjson name json] [--stats] [--profile canonical|reddb] [--strict|--no-strict] [--delimiter comma|tab|pipe] [--primitive-array-columns] [--object-array-columns] [--cyclic-discriminated-arrays] <query> [file]
 tq trim --keep-last N [--in-place] [FILE]
 tq close [--per-lane|--interleaved] [FILE]
-tq check [-p toon|toonl] [FILE]
+tq check [-p toon|toonl] [--profile canonical|reddb] [FILE]
 ```
+
+`--profile canonical` applies standard TOON syntax to input and output, including
+when extension flags are set. `--profile reddb` retains the historical default.
+The profile is independent of `--strict` and leaves TOONL records unchanged.
+See [Choosing a profile](../../docs/toon-reddb-spec.md#choosing-a-profile).
 
 Format matrix:
 

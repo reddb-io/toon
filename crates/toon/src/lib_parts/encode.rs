@@ -27,6 +27,8 @@ pub type EncodeReplacer<'a> = dyn Fn(&str, &Value, &[PathSegment]) -> Option<Val
 /// the surviving wire-efficiency extensions remain explicit opt-ins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EncodeOptions {
+    /// Canonical syntax suppresses all RedDB extension flags.
+    pub profile: ToonProfile,
     /// Active delimiter for array and tabular rows: comma, pipe, or tab.
     pub delimiter: char,
     /// Spaces per indentation level. Must be at least one.
@@ -44,6 +46,7 @@ pub struct EncodeOptions {
 impl Default for EncodeOptions {
     fn default() -> Self {
         Self {
+            profile: ToonProfile::default(),
             delimiter: DOCUMENT_DELIMITER,
             indent_size: DEFAULT_INDENT,
             primitive_array_columns: false,
@@ -90,11 +93,12 @@ fn encode_inner(
             max_depth: None,
         });
     }
+    let extensions = options.profile == ToonProfile::RedDb;
     let resolved = ResolvedEncode {
         delimiter: options.delimiter,
         indent_size: options.indent_size,
-        primitive_array_columns: options.primitive_array_columns,
-        object_array_columns: options.object_array_columns,
+        primitive_array_columns: extensions && options.primitive_array_columns,
+        object_array_columns: extensions && options.object_array_columns,
         max_depth: options.max_depth,
     };
     let value = match replacer {
@@ -102,7 +106,7 @@ fn encode_inner(
         None => value.clone(),
     };
     validate_encode_depth_recursive(&value, 0, options.max_depth)?;
-    if options.cyclic_discriminated_arrays {
+    if extensions && options.cyclic_discriminated_arrays {
         if let Value::Object(document) = &value {
             let mut output = String::new();
             if write_cyclic_discriminated_arrays(

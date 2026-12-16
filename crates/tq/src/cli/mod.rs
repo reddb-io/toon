@@ -117,6 +117,7 @@ fn run() -> Result<(String, ExitCode), String> {
             let document = decode_with_options(
                 &input,
                 &DecodeOptions {
+                    profile: options.profile,
                     indent: options.indent_size,
                     strict: options.strict,
                     cyclic_discriminated_arrays: options.cyclic_discriminated_arrays,
@@ -193,7 +194,13 @@ fn run_check(options: CheckOptions) -> Result<(String, ExitCode), String> {
         None => read_stdin()?,
     };
     let report = match options.input_format {
-        Format::Toon => detect_truncation_with_options(&input, &DecodeOptions::default()),
+        Format::Toon => detect_truncation_with_options(
+            &input,
+            &DecodeOptions {
+                profile: options.profile,
+                ..DecodeOptions::default()
+            },
+        ),
         Format::Toonl => detect_toonl_truncation(&input),
         Format::Json | Format::Xml | Format::Yaml => {
             unreachable!("check rejects non-TOON input")

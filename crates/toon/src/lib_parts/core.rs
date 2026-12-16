@@ -2,6 +2,28 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io::{BufRead, Write};
 
+/// TOON syntax for a document. TOONL has a separate record grammar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ToonProfile {
+    /// Use standard TOON fields without RedDB extension markers.
+    Canonical,
+    /// Preserve historical RedDB input. Encoding extensions remain opt-in.
+    #[default]
+    RedDb,
+}
+
+impl std::str::FromStr for ToonProfile {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "canonical" => Ok(Self::Canonical),
+            "reddb" => Ok(Self::RedDb),
+            _ => Err("Invalid profile. Expected canonical or reddb"),
+        }
+    }
+}
+
 /// Spaces per indentation level unless [`DecodeOptions::indent`] says otherwise.
 pub const DEFAULT_INDENT: usize = 2;
 

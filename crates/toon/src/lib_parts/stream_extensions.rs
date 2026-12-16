@@ -6,6 +6,7 @@ fn parse_stream_field_list(
     text: &str,
     active_delimiter: char,
     line: usize,
+    extensions: bool,
     parent_delimiter: Option<char>,
 ) -> Result<Vec<StreamFieldNode>, ParseError> {
     let mut delimiter = parent_delimiter.unwrap_or(active_delimiter);
@@ -32,12 +33,12 @@ fn parse_stream_field_list(
             '"' => in_quotes = true,
             '{' => depth += 1,
             '}' => depth -= 1,
-            '[' => bracket_depth += 1,
-            ']' => bracket_depth -= 1,
+            '[' if extensions => bracket_depth += 1,
+            ']' if extensions => bracket_depth -= 1,
             ',' | '|' | '\t' if depth == 0 && bracket_depth == 0 => {
                 // Older RedDB extensions can declare comma-separated fields
                 // over pipe or tab rows. Nested groups inherit that choice.
-                if parent_delimiter.is_none() && start == 0 && ch == ',' {
+                if extensions && parent_delimiter.is_none() && start == 0 && ch == ',' {
                     delimiter = ',';
                 }
                 if ch != delimiter {
@@ -48,6 +49,7 @@ fn parse_stream_field_list(
                     delimiter,
                     active_delimiter,
                     line,
+                    extensions,
                 )?);
                 start = i + ch.len_utf8();
             }
@@ -59,6 +61,7 @@ fn parse_stream_field_list(
         delimiter,
         active_delimiter,
         line,
+        extensions,
     )?);
     if parent_delimiter.is_none() && delimiter != active_delimiter && !has_complex_stream_fields(&entries) {
         return Err(stream_error(line, "header delimiter mismatch"));
@@ -71,12 +74,14 @@ fn parse_stream_field_entry(
     delimiter: char,
     active_delimiter: char,
     line: usize,
+    extensions: bool,
 ) -> Result<StreamFieldNode, ParseError> {
     let trimmed = trim_u0020(chunk);
     if trimmed.is_empty() {
         return Err(stream_error(line, "empty field entry in header"));
     }
-    let marker_start = match (find_unquoted(trimmed, '{'), find_unquoted(trimmed, '[')) {
+    let bracket = if extensions { find_unquoted(trimmed, '[') } else { None };
+    let marker_start = match (find_unquoted(trimmed, '{'), bracket) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (brace, bracket) => brace.or(bracket),
     };
@@ -142,6 +147,7 @@ fn parse_stream_field_entry(
         &trimmed[marker_start + 1..end],
         active_delimiter,
         line,
+        extensions,
         Some(delimiter),
     )?;
     if children.is_empty() {

@@ -2,6 +2,7 @@ import { canonicalKey, needsQuotes, primitiveText, quoteString } from '../lexica
 import { toonError } from '../errors.js';
 import { DEFAULT_MAX_DEPTH } from '../constants.js';
 import { resolveIndentSize } from '../indent.js';
+import { resolveProfile } from '../profile.js';
 import { isPlainObject, isPrimitive, normalizeValue } from './normalize.js';
 import { isRawString } from './raw-string.js';
 import { applyReplacer } from './replacer.js';
@@ -13,6 +14,7 @@ export function encode(input, options = {}) {
 }
 /** Encodes normalized JSON as TOON lines without trailing newlines. */
 export function encodeLines(input, options = {}) {
+    const extensions = resolveProfile(options.profile) === 'reddb';
     const delimiter = options.delimiter ?? ',';
     if (![',', '|', '\t'].includes(delimiter))
         throw new TypeError('invalid delimiter');
@@ -29,10 +31,10 @@ export function encodeLines(input, options = {}) {
         delimiter,
         indentSize,
         maxDepth,
-        primitiveArrayColumns: options.primitiveArrayColumns === true,
-        objectArrayColumns: options.objectArrayColumns === true,
+        primitiveArrayColumns: extensions && options.primitiveArrayColumns === true,
+        objectArrayColumns: extensions && options.objectArrayColumns === true,
     };
-    if (options.cyclicDiscriminatedArrays === true) {
+    if (extensions && options.cyclicDiscriminatedArrays === true) {
         const cyclic = cyclicDiscriminatedArrayWire(value);
         if (cyclic !== undefined)
             return cyclic.trimEnd().split('\n');

@@ -4,3 +4,6 @@
 include!("api_parts/core_and_toonl.rs");
 include!("api_parts/codec.rs");
 include!("api_parts/cyclic.rs");
+
+#[path = "api_parts/profiles.rs"]
+mod profiles;

@@ -14,8 +14,11 @@
  */
 import type { ToonEvent } from '../events.js';
 import { ToonError } from '../errors.js';
+import { type ToonProfile } from '../profile.js';
 import { type ExtensionFieldNode } from './extension_events.js';
 export interface DecodeStreamOptions {
+    /** TOON syntax, independent of strict validation. Defaults to 'reddb'. */
+    profile?: ToonProfile;
     /** @deprecated Use indentSize. */
     indent?: number;
     /** Positive integer spaces per nesting level. Defaults to 2. */

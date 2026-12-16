@@ -1,5 +1,8 @@
+import { type ToonProfile } from '../profile.js';
 import { type EncodeReplacer } from './replacer.js';
 export interface EncodeOptions {
+    /** 'canonical' suppresses all RedDB extensions, even if requested. */
+    profile?: ToonProfile;
     delimiter?: ',' | '|' | '\t';
     /** Positive integer spaces per nesting level. Defaults to 2. */
     indentSize?: number;

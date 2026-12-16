@@ -76,6 +76,7 @@ fn run(argv: &[String], io: &mut dyn CliIo, verbose: &mut bool) -> Result<(), Cl
     let config = Conversion {
         input,
         output,
+        profile: args.profile.parse().map_err(CliError::new)?,
         indent_size,
     };
 

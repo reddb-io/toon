@@ -1,7 +1,7 @@
 /**
  * The `toon` CLI argument grammar, hand-rolled so the package stays
  * dependency-free: positional `[input]`, `-o/--output`, `-e/--encode`,
- * `-d/--decode`, `--delimiter`, `--indent`, `--strict`/`--no-strict`,
+ * `-d/--decode`, `--delimiter`, `--indent`, `--profile`, `--strict`/`--no-strict`,
  * `--stats`, `--check`, `--verbose`, plus the built-in `--help`/`--version`.
  */
 import { CliError } from './errors.js';
@@ -11,6 +11,7 @@ const OPTIONS = [
     { name: 'decode', alias: 'd', kind: 'boolean' },
     { name: 'delimiter', kind: 'value' },
     { name: 'indent', kind: 'value' },
+    { name: 'profile', kind: 'value' },
     { name: 'strict', kind: 'boolean' },
     { name: 'stats', kind: 'boolean' },
     { name: 'check', kind: 'boolean' },
@@ -35,6 +36,7 @@ OPTIONS
   -d, --decode           Decode TOON to JSON (auto-detected by default)
       --delimiter <c>    Delimiter for rows and inline arrays: comma (,), tab (\\t), or pipe (|)
       --indent <number>  Indentation size (default: 2)
+      --profile <name>   TOON syntax: canonical or reddb (default: reddb)
       --strict           Strict decode validation (disable with --no-strict)
       --stats            Show token statistics
       --check            Validate the input without writing any output
@@ -48,6 +50,7 @@ export function parseCliArgs(argv) {
         decode: false,
         delimiter: ',',
         indent: '2',
+        profile: 'reddb',
         strict: true,
         stats: false,
         check: false,

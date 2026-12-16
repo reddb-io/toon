@@ -38,7 +38,7 @@ pub fn decode_with_options(
         decode_events_into(Cursor::new(input.as_bytes()), &ctx, &mut builder)?;
         Ok::<_, ParseError>(builder.finish())
     })?;
-    if options.cyclic_discriminated_arrays {
+    if options.profile == ToonProfile::RedDb && options.cyclic_discriminated_arrays {
         if let Value::Object(document) = value {
             value = Value::Object(expand_cyclic_discriminated_arrays(document)?);
         }
