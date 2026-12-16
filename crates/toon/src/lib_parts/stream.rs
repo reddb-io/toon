@@ -193,31 +193,29 @@ fn valid_stream_length(segment: &str) -> bool {
         && (segment == "0" || !segment.starts_with('0'))
 }
 
-/// Parses one line's content as a header. `Ok(None)` when the content is not
-/// header-shaped at all; `Err` on a malformed header — callers decide the
-/// non-strict fall-through to key-value parsing (§6, §14.2).
+/// §5.2 classifies headers by the first unquoted bracket and colon.
+/// Once recognized, a malformed header is an error in either mode.
 fn parse_stream_header(content: &str, line: usize) -> Result<Option<StreamHeader>, ParseError> {
     let bracket = match find_unquoted(content, '[', line)? {
         Some(index) => index,
         None => return Ok(None),
     };
-    if let Some(colon) = find_unquoted(content, ':', line)? {
-        if colon < bracket {
-            return Ok(None);
-        }
+    match find_unquoted(content, ':', line)? {
+        Some(colon) if bracket < colon => {}
+        _ => return Ok(None),
     }
 
     let key_text = &content[..bracket];
-    if !key_text.is_empty() && key_text.ends_with(|c: char| c.is_whitespace()) {
+    if key_text.ends_with([' ', '\t']) {
         return Err(stream_error(
             line,
             "whitespace between key and bracket segment",
         ));
     }
-    let close = match content[bracket..].find(']') {
-        Some(offset) => bracket + offset,
-        None => return Ok(None),
-    };
+    let close = content[bracket..]
+        .find(']')
+        .map(|offset| bracket + offset)
+        .ok_or_else(|| stream_error(line, "unterminated bracket segment"))?;
 
     let mut segment = &content[bracket + 1..close];
     let mut keyed = false;
@@ -248,22 +246,7 @@ fn parse_stream_header(content: &str, line: usize) -> Result<Option<StreamHeader
     let mut fields = None;
     if rest.starts_with('{') {
         let end_brace = match_stream_brace(rest, line)?;
-        let field_text = &rest[1..end_brace];
-        // A comma inside a quoted field name (`"a,b"`) is content, not a separator.
-        let field_delimiter = if delimiter != ','
-            && find_unquoted(field_text, ',', line)?.is_some()
-            && (field_text.contains('[') || field_text.contains('{'))
-        {
-            ','
-        } else {
-            delimiter
-        };
-        fields = Some(parse_stream_field_list(
-            field_text,
-            field_delimiter,
-            delimiter,
-            line,
-        )?);
+        fields = Some(parse_stream_field_list(&rest[1..end_brace], delimiter, line, None)?);
         rest = &rest[end_brace + 1..];
     }
     if keyed && fields.is_none() {
@@ -637,17 +620,11 @@ fn decode_events_into<R: BufRead, S: EventSink>(
         return expect_stream_end(&mut reader, ctx);
     }
 
-    let mut header_failed = false;
-    let header = match parse_stream_header(&first.content, first.number) {
-        Ok(value) => check_header_limits(value, first.number, ctx)?,
-        Err(error) => {
-            if ctx.strict {
-                return Err(error);
-            }
-            header_failed = true;
-            None
-        }
-    };
+    let header = check_header_limits(
+        parse_stream_header(&first.content, first.number)?,
+        first.number,
+        ctx,
+    )?;
 
     if let Some(header) = header {
         if header.key.is_none() {
@@ -661,7 +638,6 @@ fn decode_events_into<R: BufRead, S: EventSink>(
         }
         // fall through to object parsing with this line as the first entry
     } else if !is_stream_key_value(&first.content, first.number)? {
-        let _ = header_failed;
         reader.take(ctx)?;
         if reader.peek(ctx)?.is_none() {
             out.emit(ToonEvent::Primitive {
@@ -766,45 +742,29 @@ fn emit_entry<R: BufRead, S: EventSink>(
     seen: &mut HashSet<String>,
     out: &mut S,
 ) -> Result<(), ParseError> {
-    let header = match parse_stream_header(content, line.number) {
-        Ok(value) => check_header_limits(value, line.number, ctx)?,
-        Err(error) => {
-            if ctx.strict {
-                return Err(error);
-            }
-            None
-        }
-    };
-
+    let header = check_header_limits(parse_stream_header(content, line.number)?, line.number, ctx)?;
     if let Some(header) = header {
-        match &header.key {
-            None => {
-                if ctx.strict {
-                    return Err(stream_error(
-                        line.number,
-                        "keyless header is only valid at the root or as a list item",
-                    ));
-                }
-                // non-strict: fall through to key-value parsing below
-            }
-            Some(key) => {
-                record_stream_key(seen, key, line.number, ctx)?;
-                out.emit(ToonEvent::Key {
-                    key: key.clone(),
-                    line: line.number,
-                })?;
-                let standing = StreamLine {
-                    depth,
-                    ..line.clone()
-                };
-                if header.keyed {
-                    emit_keyed_object(reader, &standing, &header, ctx, out)?;
-                } else {
-                    emit_array(reader, &standing, &header, ctx, out)?;
-                }
-                return Ok(());
-            }
+        let key = header.key.as_ref().ok_or_else(|| {
+            stream_error(
+                line.number,
+                "keyless header is only valid at the root or as a list item",
+            )
+        })?;
+        record_stream_key(seen, key, line.number, ctx)?;
+        out.emit(ToonEvent::Key {
+            key: key.clone(),
+            line: line.number,
+        })?;
+        let standing = StreamLine {
+            depth,
+            ..line.clone()
+        };
+        if header.keyed {
+            emit_keyed_object(reader, &standing, &header, ctx, out)?;
+        } else {
+            emit_array(reader, &standing, &header, ctx, out)?;
         }
+        return Ok(());
     }
 
     let colon = find_unquoted(content, ':', line.number)?
@@ -951,15 +911,7 @@ fn emit_list_item<R: BufRead, S: EventSink>(
         return Ok(());
     }
 
-    let header = match parse_stream_header(&trimmed, line.number) {
-        Ok(value) => check_header_limits(value, line.number, ctx)?,
-        Err(error) => {
-            if ctx.strict {
-                return Err(error);
-            }
-            None
-        }
-    };
+    let header = check_header_limits(parse_stream_header(&trimmed, line.number)?, line.number, ctx)?;
 
     if let Some(header) = &header {
         if header.key.is_none() {
@@ -967,24 +919,16 @@ fn emit_list_item<R: BufRead, S: EventSink>(
             // item itself; a fields-bearing or keyed one is only valid at the
             // root (§6, §10).
             if header.keyed || header.fields.is_some() {
-                if ctx.strict {
-                    return Err(stream_error(
-                        line.number,
-                        "keyless fields-bearing header is only valid at the root",
-                    ));
-                }
-                out.emit(ToonEvent::Primitive {
-                    value: parse_scalar(&trimmed, line.number)?,
-                    line: line.number,
-                })?;
-                return Ok(());
+                return Err(stream_error(
+                    line.number,
+                    "keyless fields-bearing header is only valid at the root",
+                ));
             }
             return emit_array(reader, line, header, ctx, out);
         }
     }
 
-    let is_object_item = header.as_ref().map(|h| h.key.is_some()).unwrap_or(false)
-        || is_stream_key_value(&trimmed, line.number)?;
+    let is_object_item = header.is_some() || is_stream_key_value(&trimmed, line.number)?;
     if is_object_item {
         // Object as list item: the first field stands at depth d+1 (§10).
         out.emit(ToonEvent::StartObject { line: line.number })?;

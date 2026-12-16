@@ -468,7 +468,8 @@ fn rejects_the_strict_mode_error_checklist() {
         ("items[1][bar]: a", "expected colon after array header"),
         ("items[2]extra: a,b", "expected colon after array header"),
         ("items[2] : a,b", "expected colon after array header"),
-        ("items[2]{a,b}\n  1,2", "expected colon after array header"),
+        ("items[2]{a,b}\n  1,2", "missing colon after key"),
+        ("items[2\t: a", "unterminated bracket segment"),
         (
             "items[2]{a,b}: inline",
             "unexpected content after fields-bearing header colon",
@@ -511,14 +512,10 @@ fn rejects_the_strict_mode_error_checklist() {
     }
 }
 
-/// Two shapes the removed pre-v4 parser rejected outright are ordinary keys to
-/// the canonical decoder: it only reads `[...]` as a header when the bracket
-/// closes, and it does not reserve the empty field name. Pinned here so the
-/// difference stays visible rather than merely absent from the checklist above.
-/// Token trimming removes U+0020 only (§12), so the tab stays in the key.
 #[test]
-fn the_canonical_decoder_reads_two_former_header_errors_as_plain_keys() {
-    assert_eq!(json_of("items[2\t: a"), json!({"items[2\t": "a"}));
+fn scalars_without_a_colon_and_empty_keys_are_distinct_from_headers() {
+    assert_eq!(json_of("items[2]"), json!("items[2]"));
+    assert_eq!(json_of("[1]:\n  - [0]"), json!(["[0]"]));
     assert_eq!(json_of(": 1"), json!({"": 1}));
 }
 

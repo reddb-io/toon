@@ -1,0 +1,105 @@
+[
+  {
+    "name": "header-unclosed-bracket",
+    "input": "a[1:",
+    "strict": true,
+    "events": [],
+    "error": { "line": 1 }
+  },
+  {
+    "name": "header-missing-final-colon",
+    "input": "a[2:]{x}",
+    "strict": false,
+    "events": [],
+    "error": { "line": 1 }
+  },
+  {
+    "name": "header-anonymous-object-entry",
+    "input": "a:\n  [2]: 1,2",
+    "strict": false,
+    "events": [
+      { "type": "startObject", "line": 1 },
+      { "type": "key", "key": "a", "line": 1 },
+      { "type": "startObject", "line": 2 }
+    ],
+    "error": { "line": 2 }
+  },
+  {
+    "name": "header-anonymous-table-item",
+    "input": "items[1]:\n  - [0]{x}:",
+    "strict": false,
+    "events": [
+      { "type": "startObject", "line": 1 },
+      { "type": "key", "key": "items", "line": 1 },
+      { "type": "startArray", "length": 1, "line": 1 }
+    ],
+    "error": { "line": 2 }
+  },
+  {
+    "name": "header-inline-tabular",
+    "input": "b[1]{c}: x",
+    "strict": false,
+    "events": [],
+    "error": { "line": 1 }
+  },
+  {
+    "name": "header-inline-tabular-item",
+    "input": "items[1]:\n  - k[1]{a}: 1",
+    "strict": false,
+    "events": [
+      { "type": "startObject", "line": 1 },
+      { "type": "key", "key": "items", "line": 1 },
+      { "type": "startArray", "length": 1, "line": 1 }
+    ],
+    "error": { "line": 2 }
+  },
+  {
+    "name": "header-space-before-bracket",
+    "input": "foo [2]: bar,baz",
+    "strict": false,
+    "events": [],
+    "error": { "line": 1 }
+  },
+  {
+    "name": "header-nested-wrong-delimiter",
+    "input": "items[1|]{a|n{x,y}}:\n  1|2",
+    "strict": true,
+    "events": [],
+    "error": { "line": 1 }
+  },
+  {
+    "name": "header-tab-in-pipe-fields",
+    "input": "a[0|]{x\ty}:",
+    "strict": false,
+    "events": [],
+    "error": { "line": 1 }
+  },
+  {
+    "name": "header-pipe-in-comma-fields",
+    "input": "a[0]{x|y}:",
+    "strict": false,
+    "events": [],
+    "error": { "line": 1 }
+  },
+  {
+    "name": "header-space-before-group",
+    "input": "a[0]{b {c}}:",
+    "strict": true,
+    "events": [],
+    "error": { "line": 1 }
+  },
+  {
+    "name": "header-nameless-group",
+    "input": "a[0]{x,{y}}:",
+    "strict": true,
+    "events": [],
+    "error": { "line": 1 }
+  },
+  {
+    "name": "header-text-after-group",
+    "input": "a[0]{b{c}d}:",
+    "strict": false,
+    "events": [],
+    "error": { "line": 1 }
+  }
+]

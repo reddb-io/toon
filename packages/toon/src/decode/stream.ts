@@ -177,23 +177,20 @@ interface Header {
 
 const LENGTH_RE = /^(0|[1-9]\d*)$/
 
-/**
- * Parses one line's content as a header. Returns the header, `null` when the
- * content is not header-shaped at all, and throws on a malformed header —
- * callers decide the non-strict fall-through to key-value parsing (§6, §14.2).
- */
+/** §5.2 classifies headers by the first unquoted bracket and colon.
+ * Once recognized, a malformed header is an error in either mode. */
 function parseHeader(content: string, line: number): Header | null {
   const bracket = findUnquoted(content, '[', line)
   if (bracket === -1) return null
   const colon = findUnquoted(content, ':', line)
-  if (colon !== -1 && colon < bracket) return null
+  if (colon === -1 || colon < bracket) return null
 
   const keyText = content.slice(0, bracket)
-  if (keyText !== '' && /\s$/.test(keyText)) {
+  if (/[ \t]$/.test(keyText)) {
     throw toonError(line, 'whitespace between key and bracket segment')
   }
   const close = content.indexOf(']', bracket)
-  if (close === -1) return null
+  if (close === -1) throw toonError(line, 'unterminated bracket segment')
 
   let segment = content.slice(bracket + 1, close)
   let keyed = false
@@ -219,7 +216,7 @@ function parseHeader(content: string, line: number): Header | null {
   let fields: FieldNode[] | undefined
   if (rest.startsWith('{')) {
     const endBrace = matchBrace(rest, line)
-    fields = parseHeaderFieldList(rest.slice(1, endBrace), delimiter, line)
+    fields = parseFieldList(rest.slice(1, endBrace), delimiter, line)
     rest = rest.slice(endBrace + 1)
   }
   if (keyed && fields === undefined) {
@@ -262,28 +259,13 @@ function matchBrace(text: string, line: number): number {
   throw toonError(line, 'malformed tabular header fields')
 }
 
-function parseHeaderFieldList(text: string, activeDelimiter: string, line: number): FieldNode[] {
-  // A comma inside a quoted field name (`"a,b"`) is content, not a separator.
-  if (
-    activeDelimiter !== ',' && findUnquoted(text, ',', line) !== -1 &&
-    (text.includes('[') || text.includes('{'))
-  ) {
-    return parseFieldList(text, ',', activeDelimiter, line)
-  }
-  try {
-    return parseFieldList(text, activeDelimiter, activeDelimiter, line)
-  } catch (error) {
-    if (activeDelimiter === ',') throw error
-    return parseFieldList(text, ',', activeDelimiter, line)
-  }
-}
-
 function parseFieldList(
   text: string,
-  delimiter: string,
   activeDelimiter: string,
   line: number,
+  parentDelimiter?: string,
 ): FieldNode[] {
+  let delimiter = parentDelimiter ?? activeDelimiter
   const entries: FieldNode[] = []
   let start = 0
   let braceDepth = 0
@@ -304,12 +286,20 @@ function parseFieldList(
     else if (ch === '}') braceDepth--
     else if (ch === '[') bracketDepth++
     else if (ch === ']') bracketDepth--
-    else if (ch === delimiter && braceDepth === 0 && bracketDepth === 0) {
+    else if (braceDepth === 0 && bracketDepth === 0 && (ch === ',' || ch === '|' || ch === '\t')) {
+      // Older RedDB extension lists can use commas even with pipe or tab
+      // rows. Only the first top-level separator can select that spelling.
+      if (parentDelimiter === undefined && start === 0 && ch === ',') delimiter = ','
+      if (ch !== delimiter) throw toonError(line, 'header delimiter mismatch')
       push(text.slice(start, i))
       start = i + 1
     }
   }
   push(text.slice(start))
+  if (parentDelimiter === undefined && delimiter !== activeDelimiter &&
+      !entries.some(f => f.children || f.listDelimiter !== undefined || f.fixedLength !== undefined)) {
+    throw toonError(line, 'header delimiter mismatch')
+  }
   return entries
 }
 
@@ -329,6 +319,10 @@ function parseFieldEntry(
     return { name: parseKey(trimmed, line)[0] as string }
   }
 
+  if (marker === 0) throw toonError(line, 'missing field name before group')
+  if (/[ \t]/.test(trimmed[marker - 1])) {
+    throw toonError(line, 'whitespace between field name and group')
+  }
   const name = parseKey(trimmed.slice(0, marker), line)[0] as string
   if (marker === bracket) {
     const close = trimmed.indexOf(']', bracket)
@@ -357,12 +351,7 @@ function parseFieldEntry(
     // is malformed.
     throw toonError(line, delimiter === activeDelimiter ? 'empty field entry in header' : 'invalid array header')
   }
-  const children = parseFieldList(
-    trimmed.slice(brace + 1, end),
-    delimiter,
-    activeDelimiter,
-    line,
-  )
+  const children = parseFieldList(trimmed.slice(brace + 1, end), activeDelimiter, line, delimiter)
   return { name, children }
 }
 
@@ -541,20 +530,13 @@ function* parseEvents(ctx: Ctx): ParserGenerator {
     return
   }
 
-  let header: Header | null = null
-  let headerFailed = false
-  try {
-    header = parseHeader(first.content, first.number)
-  } catch (error) {
-    if (ctx.strict) throw error
-    headerFailed = true
-  }
-  if (header !== null && header !== undefined) {
+  const header = parseHeader(first.content, first.number)
+  if (header !== null) {
     assertHeaderDepth(header.fields, first.number, ctx)
     assertHeaderLimits(header, first.number, ctx)
   }
 
-  if (header !== null && header !== undefined && !headerFailed && header.key === undefined) {
+  if (header !== null && header.key === undefined) {
     yield* reader.take(ctx)
     if (header.keyed) {
       yield* emitKeyedObject(reader, first, header, ctx)
@@ -566,7 +548,7 @@ function* parseEvents(ctx: Ctx): ParserGenerator {
   }
 
   if (
-    (header === null || headerFailed) &&
+    header === null &&
     !isKeyValueContent(first.content, first.number) &&
     (yield* reader.peek(1)) === undefined
   ) {
@@ -615,32 +597,21 @@ function* emitEntry(
   ctx: Ctx,
   seen: Set<string>,
 ): ParserGenerator {
-  let header: Header | null = null
-  try {
-    header = parseHeader(content, line.number)
-  } catch (error) {
-    if (ctx.strict) throw error
-    header = null
-  }
-
-  if (header !== null && header !== undefined) {
+  const header = parseHeader(content, line.number)
+  if (header !== null) {
     assertHeaderDepth(header.fields, line.number, ctx)
     assertHeaderLimits(header, line.number, ctx)
     if (header.key === undefined) {
-      if (ctx.strict) {
-        throw toonError(line.number, 'keyless header is only valid at the root or as a list item')
-      }
-      header = null
-    } else {
-      recordKey(seen, header.key, line.number, ctx)
-      yield { type: 'key', key: header.key, line: line.number }
-      if (header.keyed) {
-        yield* emitKeyedObject(reader, { ...line, depth }, header, ctx)
-      } else {
-        yield* emitArray(reader, { ...line, depth }, header, ctx)
-      }
-      return
+      throw toonError(line.number, 'keyless header is only valid at the root or as a list item')
     }
+    recordKey(seen, header.key, line.number, ctx)
+    yield { type: 'key', key: header.key, line: line.number }
+    if (header.keyed) {
+      yield* emitKeyedObject(reader, { ...line, depth }, header, ctx)
+    } else {
+      yield* emitArray(reader, { ...line, depth }, header, ctx)
+    }
+    return
   }
 
   const colon = findUnquoted(content, ':', line.number)
@@ -776,34 +747,20 @@ function* emitListItem(reader: Reader, line: Line, ctx: Ctx): ParserGenerator {
     return
   }
 
-  let header: Header | null = null
-  try {
-    header = parseHeader(trimmed, line.number)
-  } catch (error) {
-    if (ctx.strict) throw error
-    header = null
-  }
-
-  if (header !== null && header !== undefined) assertHeaderLimits(header, line.number, ctx)
-  if (header !== null && header !== undefined && header.key === undefined) {
+  const header = parseHeader(trimmed, line.number)
+  if (header !== null) assertHeaderLimits(header, line.number, ctx)
+  if (header !== null && header.key === undefined) {
     assertHeaderDepth(header.fields, line.number, ctx)
     // A keyless non-keyed, non-fields header on a hyphen line is the item
     // itself; a fields-bearing or keyed one is only valid at the root (§6, §10).
     if (header.keyed || header.fields !== undefined) {
-      if (ctx.strict) {
-        throw toonError(line.number, 'keyless fields-bearing header is only valid at the root')
-      }
-      yield { type: 'primitive', value: parseScalar(trimmed, line.number), line: line.number }
-      return
+      throw toonError(line.number, 'keyless fields-bearing header is only valid at the root')
     }
     yield* emitArray(reader, line, header, ctx)
     return
   }
 
-  if (
-    (header !== null && header !== undefined && header.key !== undefined) ||
-    isKeyValueContent(trimmed, line.number)
-  ) {
+  if (header !== null || isKeyValueContent(trimmed, line.number)) {
     // Object as list item: the first field stands at depth d+1 (§10).
     yield { type: 'startObject', line: line.number }
     const seen = new Set<string>()

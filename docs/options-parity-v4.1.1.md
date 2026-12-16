@@ -104,14 +104,26 @@ quotes for each keyed entry. Empty cells can be written as `""`. A missing
 separator used to drop the entire entry in tolerant mode. Recover that row
 from the original document before converting the file again.
 
+## Header recognition and migration
+
+Under [4.4 §5.2](https://github.com/toon-format/spec/blob/v4.4.0/SPEC.md#52-line-classification),
+the first unquoted `[` preceding the first unquoted `:` commits the line to
+the header grammar. Both modes reject malformed headers. To preserve the
+old literal key in `foo[2]extra: a,b`, write `"foo[2]extra": a,b`. Confirm
+the intended meaning before converting an old file.
+
+Use one delimiter throughout a header, including nested groups. The reader
+still accepts the older RedDB spelling `items[1|]{id,tags[;]}:` for extended
+columns. Quoted punctuation and delimiters inside a list marker are data.
+
 While the submodules remain at 4.1.1, the conformance, `tq` and upstream
-package runners use the [shared transition](../tests/corpus/spec-transitions.json)
-from [4.1.1 case 18](../vendor/toon-spec/tests/fixtures/decode/objects-keyed.json)
-to [4.4.0 case 15](https://github.com/toon-format/spec/blob/v4.4.0/tests/fixtures/decode/objects-keyed.json)
-(zero-based). They verify the pinned case, preserve its input and options,
-and require an error. Set `TOON_SPEC_BASELINE=4.1.1` to run the original
-assertion and reproduce this single incompatibility. Remove the transition
-and its loaders when both pins move to 4.4.
+package runners use [seven versioned expectations](../tests/corpus/spec-transitions.json).
+One keyed row and six malformed headers now require an error. Two cases
+also have identical inputs and options in the 4.4 fixtures. The remaining
+five use the 4.1.1 inputs with the rejection verified against the 4.4.0
+reference decoder. The runners verify each pinned case and preserve its
+input and options. Set `TOON_SPEC_BASELINE=4.1.1` to replay the original
+assertions. Remove the transitions and loaders when both pins move to 4.4.
 
 ## Names investigated but absent at the pin
 

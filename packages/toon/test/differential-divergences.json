@@ -17,22 +17,6 @@
         "delimiter": ",",
         "mutation": "remove-first-quote"
       }
-    },
-    {
-      "id": "decode-truncated-nested-empty-array-header",
-      "spec": "TOON v4.1 §6 and §14.2 malformed array-header validation; tracked by Spec #301 and issue #302.",
-      "disposition": "The local strict decoder rejects the truncated nested header while upstream treats it as a string item. Retain strict local behavior pending an upstream decision.",
-      "signature": {
-        "direction": "decode-mutation",
-        "mutation": "truncate",
-        "localAccepted": false,
-        "upstreamAccepted": true
-      },
-      "probe": {
-        "json": "[[]]",
-        "delimiter": ",",
-        "mutation": "truncate"
-      }
     }
   ]
 }

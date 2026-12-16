@@ -72,6 +72,8 @@ There is one codec. The pre-v4 engine and the `@reddb-io/toon/legacy` subpath th
 
 Strict mode is on by default. With `{ strict: false }` or `--no-strict`, the declared row count is advisory. Each tabular row must still contain exactly one cell per leaf field, and each keyed entry needs a `:` outside quotes. For a two-field row, `1,` keeps an empty second cell. A bare `1` fails because that cell is missing.
 
+Both modes require valid headers. An unquoted `[` before the first unquoted `:` starts a header. Quote a literal key such as `"foo[2]extra": a,b` when migrating older files. A standalone `items[2]` is a string, and the brackets in `label: items[2]` belong to the value. Use the declared delimiter at every level of a tabular header, for example `items[1|]{id|pos{x|y}}:`.
+
 ### Experimental Decode Reviver
 
 `decode` and `decodeFromLines` accept an experimental `reviver` option. This

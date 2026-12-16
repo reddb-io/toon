@@ -4,10 +4,11 @@
 
 fn parse_stream_field_list(
     text: &str,
-    delimiter: char,
     active_delimiter: char,
     line: usize,
+    parent_delimiter: Option<char>,
 ) -> Result<Vec<StreamFieldNode>, ParseError> {
+    let mut delimiter = parent_delimiter.unwrap_or(active_delimiter);
     let mut entries = Vec::new();
     let mut start = 0usize;
     let mut depth = 0i32;
@@ -33,7 +34,15 @@ fn parse_stream_field_list(
             '}' => depth -= 1,
             '[' => bracket_depth += 1,
             ']' => bracket_depth -= 1,
-            c if c == delimiter && depth == 0 && bracket_depth == 0 => {
+            ',' | '|' | '\t' if depth == 0 && bracket_depth == 0 => {
+                // Older RedDB extensions can declare comma-separated fields
+                // over pipe or tab rows. Nested groups inherit that choice.
+                if parent_delimiter.is_none() && start == 0 && ch == ',' {
+                    delimiter = ',';
+                }
+                if ch != delimiter {
+                    return Err(stream_error(line, "header delimiter mismatch"));
+                }
                 entries.push(parse_stream_field_entry(
                     &text[start..i],
                     delimiter,
@@ -51,6 +60,9 @@ fn parse_stream_field_list(
         active_delimiter,
         line,
     )?);
+    if parent_delimiter.is_none() && delimiter != active_delimiter && !has_complex_stream_fields(&entries) {
+        return Err(stream_error(line, "header delimiter mismatch"));
+    }
     Ok(entries)
 }
 
@@ -83,6 +95,12 @@ fn parse_stream_field_entry(
             });
         }
     };
+    if marker_start == 0 {
+        return Err(stream_error(line, "missing field name before group"));
+    }
+    if trimmed[..marker_start].ends_with([' ', '\t']) {
+        return Err(stream_error(line, "whitespace between field name and group"));
+    }
     let name = parse_key(&trimmed[..marker_start], line)?.0;
     if trimmed.as_bytes()[marker_start] == b'[' {
         if !trimmed.ends_with(']') {
@@ -126,9 +144,9 @@ fn parse_stream_field_entry(
     }
     let children = parse_stream_field_list(
         &trimmed[marker_start + 1..end],
-        delimiter,
         active_delimiter,
         line,
+        Some(delimiter),
     )?;
     if children.is_empty() {
         return Err(stream_error(line, "empty field entry in header"));
