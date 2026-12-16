@@ -111,7 +111,7 @@ test('accuracy report schema fixture carries reproducibility and observation evi
 
 test('report snapshot separates offline verification from non-CI model observations', () => {
   const report = readFixture('report-schema.json')
-  const expected = readFileSync(join(FIXTURES_DIR, 'report-snapshot.md'), 'utf8')
+  const expected = readFileSync(join(FIXTURES_DIR, 'report-snapshot.md'), 'utf8').replaceAll('\r\n', '\n')
 
   assert.equal(renderAccuracyReportSnapshot(report), expected)
   assert.match(expected, /Offline verification \(reproducible\)/)
