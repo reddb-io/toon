@@ -921,6 +921,25 @@ fn decode_limits_bound_bytes_declared_lengths_and_keys() {
 /// Errors carry a coarse kind shared with the TypeScript decoder and, for
 /// indentation, the column where the line went wrong.
 #[test]
+fn tolerant_scope_recovery_retains_source_positions_and_depth_limits() {
+    use reddb_io_toon::ErrorKind;
+
+    let options = DecodeOptions {
+        strict: false,
+        max_depth: 2,
+        ..DecodeOptions::default()
+    };
+    let gap = Value::parse_with_options("a:\n    x: 1\n\t \t\t\n\tb: 2", &options)
+        .expect_err("intermediate dedent");
+    assert_eq!(gap.kind(), ErrorKind::Indentation);
+    assert_eq!(gap.line(), 4);
+    assert_eq!(gap.column(), Some(2));
+    let limit = Value::parse_with_options("a:\n      x: 1", &options).expect_err("physical depth");
+    assert_eq!(limit.kind(), ErrorKind::DepthLimit);
+    assert_eq!(limit.line(), 2);
+}
+
+#[test]
 fn decode_errors_report_a_kind_and_an_indentation_column() {
     use reddb_io_toon::{decode, ErrorKind};
 

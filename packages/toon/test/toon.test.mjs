@@ -314,6 +314,17 @@ test('decode limits bound untrusted input by bytes, declared length and keys', (
   }
 })
 
+test('tolerant scope recovery retains source positions and depth limits', () => {
+  const options = { strict: false, maxDepth: 2 }
+  const gap = caught(() => parse('a:\n    x: 1\n\t \t\t\n\tb: 2', options))
+  assert.equal(gap.kind, 'indentation')
+  assert.equal(gap.line, 4)
+  assert.equal(gap.column, 2)
+  const limit = caught(() => parse('a:\n      x: 1', options))
+  assert.equal(limit.kind, 'depth-limit')
+  assert.equal(limit.line, 2)
+})
+
 test('decode errors report a kind shared with Rust and an indentation column', () => {
   const failure = (input) => caught(() => parse(input))
 

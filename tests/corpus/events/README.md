@@ -32,6 +32,7 @@ The corpus is split by form so a gap is easy to spot:
 - `nesting.json` — objects as list items, nested scopes, empty scopes (§8, §10).
 - `lexical.json` — BOM, CRLF, trailing spaces, comments, blank lines, dotted/quoted keys (§5, §7, §12).
 - `literal-tokens.json` — literal quotes, controls and whitespace in names and scalar values (§5.2, §7).
+- `scope-depth.json` — tab-only lines, first-line depth jumps, intermediate dedents and hyphen keys (§5.2, §14.4).
 - `errors.json` — the §14 strict-mode error checklist, each pinned to its position.
 - `nonstrict.json` — `strict:false` behaviours: LWW duplicate keys, tolerated counts, tab leniency (§12, §14).
 - `row-validation.json` — v4.4 §14.4 requires complete tabular and keyed rows in both modes. The event prefix preserves any fully decoded rows.

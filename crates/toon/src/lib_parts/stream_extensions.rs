@@ -416,11 +416,15 @@ fn emit_complex_tabular_rows<R: BufRead, S: EventSink>(
     if !ctx.object_array_columns && has_fixed_stream_fields(fields) {
         return Err(stream_error(header.number, "invalid array header"));
     }
+    let row_depth = reader.content_depth(header.depth + 1, ctx)?;
     let mut lines = Vec::new();
     reader.span_active += 1;
     while let Some(line) = reader.peek(ctx)? {
         if line.depth <= header.depth {
             break;
+        }
+        if line.depth < row_depth {
+            return Err(stream_error(line.number, "invalid indentation").with_column(line.column));
         }
         lines.push(reader.take(ctx)?);
     }
@@ -433,7 +437,7 @@ fn emit_complex_tabular_rows<R: BufRead, S: EventSink>(
         info.delimiter,
         &lines,
         &mut index,
-        header.depth + 1,
+        row_depth,
         ctx,
         out,
         true,

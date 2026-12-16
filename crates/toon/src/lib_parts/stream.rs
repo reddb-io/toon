@@ -109,11 +109,26 @@ fn record_array_span(
 struct StreamLine {
     number: usize,
     depth: usize,
+    column: usize,
     content: String,
     /// A blank line appeared between the previous content line and this one.
     blank_before: bool,
     /// The first such blank line, which a blank-line error points at.
     blank_line: usize,
+}
+
+impl StreamLine {
+    fn assert_depth(&self, expected: usize) -> Result<(), ParseError> {
+        if self.depth != expected {
+            let reason = if self.depth < expected {
+                "invalid indentation"
+            } else {
+                "over-indented line"
+            };
+            return Err(stream_error(self.number, reason).with_column(self.column));
+        }
+        Ok(())
+    }
 }
 
 fn validate_decode_indent(indent: usize) -> Result<(), ParseError> {
@@ -461,14 +476,6 @@ impl<R: BufRead> StreamReader<R> {
             }
             text = text.strip_suffix('\r').unwrap_or(text);
             text = text.trim_end_matches(' ');
-            // Blank means empty once trailing spaces are gone: only U+0020 is
-            // trimmed (§12), so NBSP, U+3000 or a tab still carry content.
-            if text.is_empty() {
-                if self.blank_pending == 0 {
-                    self.blank_pending = number;
-                }
-                continue;
-            }
             if is_comment_line(text) {
                 continue;
             }
@@ -489,6 +496,14 @@ impl<R: BufRead> StreamReader<R> {
                 }
                 offset += character.len_utf8();
             }
+            // A spaces-and-tabs line is blank in tolerant mode (§14.4).
+            // Strict mode has already rejected tabs in the indentation.
+            if offset == text.len() {
+                if self.blank_pending == 0 {
+                    self.blank_pending = number;
+                }
+                continue;
+            }
             let mut depth = if spaces % ctx.indent_size == 0 {
                 spaces / ctx.indent_size
             } else if ctx.strict {
@@ -504,6 +519,7 @@ impl<R: BufRead> StreamReader<R> {
             self.lookahead = Some(StreamLine {
                 number,
                 depth,
+                column: offset + 1,
                 content: text[offset..].to_owned(),
                 blank_before: self.blank_pending != 0,
                 blank_line: self.blank_pending,
@@ -516,6 +532,22 @@ impl<R: BufRead> StreamReader<R> {
     fn peek(&mut self, ctx: &StreamCtx) -> Result<Option<StreamLine>, ParseError> {
         self.fill(ctx)?;
         Ok(self.lookahead.clone())
+    }
+
+    // §14.4: only the first content line can move a nested scope deeper.
+    // Its opening depth still determines when the scope ends.
+    fn content_depth(&mut self, minimum: usize, ctx: &StreamCtx) -> Result<usize, ParseError> {
+        self.fill(ctx)?;
+        let Some(first) = &self.lookahead else {
+            return Ok(minimum);
+        };
+        if first.depth <= minimum {
+            return Ok(minimum);
+        }
+        if ctx.strict {
+            first.assert_depth(minimum)?;
+        }
+        Ok(first.depth)
     }
 
     fn take(&mut self, ctx: &StreamCtx) -> Result<StreamLine, ParseError> {
@@ -608,7 +640,7 @@ fn decode_events_into<R: BufRead, S: EventSink>(
         Some(line) => line,
     };
     if first.depth != 0 {
-        return Err(stream_error(first.number, "invalid indentation").with_column(first.depth * ctx.indent_size + 1));
+        return Err(stream_error(first.number, "invalid indentation").with_column(first.column));
     }
 
     // Root form discovery (§5).
@@ -689,9 +721,7 @@ fn emit_object_from_first<R: BufRead, S: EventSink>(
             None => break,
             Some(line) => line,
         };
-        if line.depth > 0 {
-            return Err(stream_error(line.number, "over-indented line").with_column(line.depth * ctx.indent_size + 1));
-        }
+        line.assert_depth(0)?;
         reader.take(ctx)?;
         let content = line.content.clone();
         emit_entry(reader, &line, &content, 0, ctx, &mut seen, out)?;
@@ -704,11 +734,12 @@ fn emit_object_from_first<R: BufRead, S: EventSink>(
 
 fn emit_object<R: BufRead, S: EventSink>(
     reader: &mut StreamReader<R>,
-    depth: usize,
+    minimum: usize,
     start_line: usize,
     ctx: &StreamCtx,
     out: &mut S,
 ) -> Result<(), ParseError> {
+    let depth = reader.content_depth(minimum, ctx)?;
     out.emit(ToonEvent::StartObject { line: start_line })?;
     let mut seen = HashSet::new();
     loop {
@@ -716,12 +747,10 @@ fn emit_object<R: BufRead, S: EventSink>(
             None => break,
             Some(line) => line,
         };
-        if line.depth < depth {
+        if line.depth < minimum {
             break;
         }
-        if line.depth > depth {
-            return Err(stream_error(line.number, "over-indented line").with_column(line.depth * ctx.indent_size + 1));
-        }
+        line.assert_depth(depth)?;
         reader.take(ctx)?;
         let content = line.content.clone();
         emit_entry(reader, &line, &content, depth, ctx, &mut seen, out)?;
@@ -783,9 +812,6 @@ fn emit_entry<R: BufRead, S: EventSink>(
         let child = reader.peek(ctx)?;
         if let Some(child) = child {
             if child.depth > depth {
-                if child.depth != depth + 1 {
-                    return Err(stream_error(child.number, "over-indented line").with_column(child.depth * ctx.indent_size + 1));
-                }
                 return emit_object(reader, depth + 1, child.number, ctx, out);
             }
         }
@@ -855,7 +881,8 @@ fn emit_array<R: BufRead, S: EventSink>(
         return Ok(());
     }
 
-    // List form: items at depth +1, each `- …` or the bare `-` (§9.4, §10).
+    // Only at item depth does a leading hyphen introduce a list item.
+    let item_depth = reader.content_depth(header.depth + 1, ctx)?;
     let mut items = 0usize;
     loop {
         let line = match reader.peek(ctx)? {
@@ -865,9 +892,7 @@ fn emit_array<R: BufRead, S: EventSink>(
         if line.depth <= header.depth {
             break;
         }
-        if line.depth != header.depth + 1 {
-            return Err(stream_error(line.number, "over-indented line").with_column(line.depth * ctx.indent_size + 1));
-        }
+        line.assert_depth(item_depth)?;
         if !line.content.starts_with("- ") && line.content != "-" {
             break;
         }
@@ -944,9 +969,7 @@ fn emit_list_item<R: BufRead, S: EventSink>(
             if next.depth != line.depth + 1 {
                 break;
             }
-            if next.content.starts_with("- ") || next.content == "-" {
-                break;
-            }
+            // At field depth a leading hyphen belongs to the key (§5.2).
             reader.take(ctx)?;
             let content = next.content.clone();
             emit_entry(reader, &next, &content, line.depth + 1, ctx, &mut seen, out)?;
@@ -977,7 +1000,7 @@ fn emit_tabular_rows<R: BufRead, S: EventSink>(
     out: &mut S,
 ) -> Result<(), ParseError> {
     let leaf_count = count_stream_leaves(fields);
-    let row_depth = header.depth + 1;
+    let row_depth = reader.content_depth(header.depth + 1, ctx)?;
     let mut rows = 0usize;
     loop {
         let line = match reader.peek(ctx)? {
@@ -987,9 +1010,7 @@ fn emit_tabular_rows<R: BufRead, S: EventSink>(
         if line.depth <= header.depth {
             break;
         }
-        if line.depth != row_depth {
-            return Err(stream_error(line.number, "over-indented line").with_column(line.depth * ctx.indent_size + 1));
-        }
+        line.assert_depth(row_depth)?;
         if !is_stream_row(&line.content, info.delimiter) {
             break;
         }
@@ -1069,10 +1090,10 @@ fn emit_keyed_object<R: BufRead, S: EventSink>(
         .expect("keyed header always carries fields");
     assert_no_duplicate_stream_fields(fields, header.number, ctx)?;
     let leaf_count = count_stream_leaves(fields);
-    let entry_depth = header.depth + 1;
     out.emit(ToonEvent::StartObject {
         line: header.number,
     })?;
+    let entry_depth = reader.content_depth(header.depth + 1, ctx)?;
     let mut seen = HashSet::new();
     let mut rows = 0usize;
     loop {
@@ -1083,9 +1104,7 @@ fn emit_keyed_object<R: BufRead, S: EventSink>(
         if line.depth <= header.depth {
             break;
         }
-        if line.depth != entry_depth {
-            return Err(stream_error(line.number, "over-indented line").with_column(line.depth * ctx.indent_size + 1));
-        }
+        line.assert_depth(entry_depth)?;
         let colon = find_unquoted(&line.content, ':')
             .ok_or_else(|| stream_error(line.number, "expected a keyed entry row"))?;
         reader.take(ctx)?;

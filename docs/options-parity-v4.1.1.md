@@ -137,6 +137,16 @@ encoder and its own round-trip decoder remain paired. Set
 Once both submodules move to 4.4, use the vendored decoder for mutations
 again and remove the temporary development dependency.
 
+### Nested scope depth
+
+Under 4.4 §§5.2 and 14.4, a hyphen has list semantics only at the list's
+item depth. In tolerant mode the first content line of a nested scope can
+set a deeper sibling depth. The enclosing field or header still determines
+where the scope ends. Lines between these depths are errors. The decoder
+checks `maxDepth` against the original indentation of each content line and
+preserves source positions when it skips lines made of spaces and tabs.
+Strict mode continues to reject indentation tabs and depth jumps.
+
 ## Names investigated but absent at the pin
 
 The issue brief named several historical or structural candidates to prevent

@@ -1,0 +1,296 @@
+{
+  "category": "decode",
+  "tests": [
+    {
+      "name": "a tab-only line between fields is blank in tolerant mode",
+      "input": "a: 1\n\t\nb: 2",
+      "options": { "strict": false },
+      "expected": {
+        "a": 1,
+        "b": 2
+      }
+    },
+    {
+      "name": "each nested scope adopts its own first depth in tolerant mode",
+      "input": "a:\n    b:\n      x: 1\n    c: 2\nitems[2]:\n    - 1\n    - 2\nt[1]{a}:\n    1\nm[1:]{v}:\n    k: 2\nl[1]:\n  - k:\n        x: 1",
+      "options": { "strict": false },
+      "expected": {
+        "a": {
+          "b": {
+            "x": 1
+          },
+          "c": 2
+        },
+        "items": [
+          1,
+          2
+        ],
+        "t": [
+          {
+            "a": 1
+          }
+        ],
+        "m": {
+          "k": {
+            "v": 2
+          }
+        },
+        "l": [
+          {
+            "k": {
+              "x": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a hyphen outside item depth is part of a field or row",
+      "input": "items[1]:\n  - a: 1\n    - y: 2\nrows[1]{a,b}:\n  - y,2",
+      "expected": {
+        "items": [
+          {
+            "a": 1,
+            "- y": 2
+          }
+        ],
+        "rows": [
+          {
+            "a": "- y",
+            "b": 2
+          }
+        ]
+      }
+    },
+    {
+      "name": "only spaces and tabs can form a tolerant blank line",
+      "input": "\t \t \r\n \t\n\t",
+      "options": { "strict": false },
+      "expected": {}
+    },
+    {
+      "name": "blank indentation does not open a scope or count as a row",
+      "input": "a[2]{v}:\r\n \t \r\n    1\r\n\t\t\r\n    2\r\nb:\n  \t\nc: 3",
+      "options": { "strict": false },
+      "expected": {
+        "a": [
+          {
+            "v": 1
+          },
+          {
+            "v": 2
+          }
+        ],
+        "b": {},
+        "c": 3
+      }
+    },
+    {
+      "name": "a nonbreaking space remains content on a line by itself",
+      "input": "a: 1\n\u00a0\nb: 2",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "nested jumps end at the opening field and allow a fresh sibling depth",
+      "input": "a:\n    b:\n          x: 1\n    c:\n      y: 2\nz: 3",
+      "options": { "strict": false },
+      "expected": {
+        "a": {
+          "b": {
+            "x": 1
+          },
+          "c": {
+            "y": 2
+          }
+        },
+        "z": 3
+      }
+    },
+    {
+      "name": "tabs and spaces contribute to the adopted depth after comments",
+      "input": "a:\n   # comment\n \t \tfirst: 1\n      second: 2",
+      "options": { "strict": false },
+      "expected": {
+        "a": {
+          "first": 1,
+          "second": 2
+        }
+      }
+    },
+    {
+      "name": "a keyless array on a list item opens its own list",
+      "input": "[2]:\n    - [2]:\n          - x\n          - y\n    - z",
+      "options": { "strict": false },
+      "expected": [
+        [
+          "x",
+          "y"
+        ],
+        "z"
+      ]
+    },
+    {
+      "name": "a first field can open a deeper table followed by a sibling field",
+      "input": "l[2]:\n  - t[1]{a}:\n        1\n    k: 2\n  - m[1:]{b}:\n          y: 3\n    c: 4",
+      "options": { "strict": false },
+      "expected": {
+        "l": [
+          {
+            "t": [
+              {
+                "a": 1
+              }
+            ],
+            "k": 2
+          },
+          {
+            "m": {
+              "y": {
+                "b": 3
+              }
+            },
+            "c": 4
+          }
+        ]
+      }
+    },
+    {
+      "name": "literal hyphen keys and list markers are distinguished by scope",
+      "input": "[2]:\n  - a: 1\n    - y[1]: z\n    - x:\n      b: 2\n  - c: 3",
+      "expected": [
+        {
+          "a": 1,
+          "- y": [
+            "z"
+          ],
+          "- x": {
+            "b": 2
+          }
+        },
+        {
+          "c": 3
+        }
+      ]
+    },
+    {
+      "name": "hyphen fields remain subject to strict duplicate checking",
+      "input": "[1]:\n  - a: 1\n    - y: 2\n    - y: 3",
+      "shouldError": true
+    },
+    {
+      "name": "duplicate hyphen fields keep the last value in tolerant mode",
+      "input": "[1]:\n  - a: 1\n    - y: 2\n    - y: 3",
+      "options": { "strict": false },
+      "expected": [
+        {
+          "a": 1,
+          "- y": 3
+        }
+      ]
+    },
+    {
+      "name": "an indented root cannot adopt a depth",
+      "input": "    x: 1",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "an object rejects an intermediate dedent",
+      "input": "a:\n    b: 1\n  c: 2",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "a list rejects an intermediate dedent",
+      "input": "items[2]:\n      - a\n    - b",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "a table rejects an intermediate dedent",
+      "input": "rows[2]{a}:\n    1\n  x: 9\n    2",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "keyed entries reject an intermediate dedent",
+      "input": "m[1:]{a}:\n    x: 1\n  y: 2",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "the second row cannot set another depth",
+      "input": "t[2]{a}:\n    1\n      2",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "scalar fields carried by list items cannot open scopes",
+      "input": "items[1]:\n  - a: 1\n      b: 2",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "inline arrays carried by list items cannot open scopes",
+      "input": "items[1]:\n  - a[2]: 1,2\n      b: 2",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "empty arrays carried by list items cannot open scopes",
+      "input": "items[1]:\n  - a: []\n      b: 2",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "a bare hyphen cannot open a nested object",
+      "input": "[1]:\n  -\n      b: 2",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "a tab-only line is invalid indentation in strict mode",
+      "input": "a: 1\n\t\nb: 2",
+      "shouldError": true
+    },
+    {
+      "name": "strict mode rejects a jumped first row",
+      "input": "rows[1]{a}:\n    1",
+      "shouldError": true
+    },
+    {
+      "name": "strict mode rejects a jumped first keyed entry",
+      "input": "m[1:]{v}:\n    k: 1",
+      "shouldError": true
+    },
+    {
+      "name": "strict mode rejects a jumped first item",
+      "input": "[1]:\n    - a",
+      "shouldError": true
+    },
+    {
+      "name": "a RedDB list column accepts the first jumped row at the same depth as TOON",
+      "input": "rows[1]{id,tags[;]}:\n    1,a;b\nend: 0",
+      "options": { "strict": false },
+      "expected": {
+        "rows": [
+          {
+            "id": 1,
+            "tags": [
+              "a",
+              "b"
+            ]
+          }
+        ],
+        "end": 0
+      }
+    },
+    {
+      "name": "a RedDB list column cannot hide an intermediate dedent",
+      "input": "rows[1]{id,tags[;]}:\n    1,a;b\n  bad: 2",
+      "options": { "strict": false },
+      "shouldError": true
+    }
+  ]
+}

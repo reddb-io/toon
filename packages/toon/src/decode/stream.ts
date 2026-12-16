@@ -55,6 +55,7 @@ interface Ctx {
 interface Line {
   number: number
   depth: number
+  column: number
   content: string
   /** A blank line appeared between the previous content line and this one. */
   blankBefore: boolean
@@ -98,12 +99,6 @@ class LineClassifier {
     if (raw.endsWith('\r')) raw = raw.slice(0, -1)
     // Trailing spaces are not part of the line's content (§12).
     raw = raw.replace(/ +$/, '')
-    // Blank means empty once trailing spaces are gone: only U+0020 is trimmed
-    // (§12), so a line holding NBSP, U+3000 or a tab still carries content.
-    if (raw === '') {
-      if (this.blankPending === 0) this.blankPending = this.number
-      return undefined
-    }
     if (isCommentLine(raw)) return undefined
     let i = 0
     let tabs = 0
@@ -116,6 +111,12 @@ class LineClassifier {
         spaces++
       }
       i++
+    }
+    // In tolerant mode a line of only spaces and tabs is blank (§14.4).
+    // Strict mode has already rejected any tab in the indentation.
+    if (i === raw.length) {
+      if (this.blankPending === 0) this.blankPending = this.number
+      return undefined
     }
     let depth: number
     if (spaces % this.ctx.indentSize === 0) {
@@ -131,6 +132,7 @@ class LineClassifier {
     const line = {
       number: this.number,
       depth,
+      column: i + 1,
       content: raw.slice(i),
       blankBefore: this.blankPending !== 0,
       blankLine: this.blankPending,
@@ -379,6 +381,13 @@ const MAX_CLASSIFIED_LOOKAHEAD = 2
 type ParserOutput = ToonEvent | typeof NEED_LINE
 type ParserGenerator = Generator<ParserOutput, void, Line | undefined>
 
+function assertDepth(line: Line, expected: number): void {
+  if (line.depth !== expected) {
+    const reason = line.depth < expected ? 'invalid indentation' : 'over-indented line'
+    throw toonError(line.number, reason, { column: line.column })
+  }
+}
+
 class Reader {
   private readonly lines: Line[] = []
   private ended = false
@@ -396,6 +405,15 @@ class Reader {
       else this.lines.push(line)
     }
     return this.lines[offset]
+  }
+
+  // §14.4: only the first content line may move a nested scope deeper.
+  // Keep the original minimum separately so an intermediate dedent is an error.
+  * contentDepth(minimum: number, ctx: Ctx): Generator<typeof NEED_LINE, number, Line | undefined> {
+    const first = yield* this.peek()
+    if (first === undefined || first.depth <= minimum) return minimum
+    if (ctx.strict) assertDepth(first, minimum)
+    return first.depth
   }
 
   * take(ctx: Ctx): Generator<typeof NEED_LINE, Line, Line | undefined> {
@@ -470,7 +488,7 @@ function* parseEvents(ctx: Ctx): ParserGenerator {
     return
   }
   if (first.depth !== 0) {
-    throw toonError(first.number, 'invalid indentation', { column: first.depth * ctx.indentSize + 1 })
+    throw toonError(first.number, 'invalid indentation', { column: first.column })
   }
   // Fill the sole lookahead slot before root events so lexical/indentation
   // failures on the next content line retain their fail-before-event ordering.
@@ -530,13 +548,14 @@ function* expectEndOfDocument(reader: Reader): ParserGenerator {
 
 // #region Objects (§8)
 
-function* emitObject(reader: Reader, depth: number, startLine: number, ctx: Ctx): ParserGenerator {
+function* emitObject(reader: Reader, minimum: number, startLine: number, ctx: Ctx): ParserGenerator {
+  const depth = minimum === 0 ? 0 : yield* reader.contentDepth(minimum, ctx)
   yield { type: 'startObject', line: startLine }
   const seen = new Set<string>()
   while (true) {
     const line = yield* reader.peek()
-    if (line === undefined || line.depth < depth) break
-    if (line.depth > depth) throw toonError(line.number, 'over-indented line', { column: line.depth * ctx.indentSize + 1 })
+    if (line === undefined || line.depth < minimum) break
+    assertDepth(line, depth)
     yield* reader.take(ctx)
     yield* emitEntry(reader, line, line.content, depth, ctx, seen)
   }
@@ -579,7 +598,6 @@ function* emitEntry(
   if (rest === '') {
     const child = yield* reader.peek()
     if (child !== undefined && child.depth > depth) {
-      if (child.depth !== depth + 1) throw toonError(child.number, 'over-indented line', { column: child.depth * ctx.indentSize + 1 })
       yield* emitObject(reader, depth + 1, child.number, ctx)
     } else {
       yield { type: 'startObject', line: line.number }
@@ -619,10 +637,12 @@ function* emitArray(reader: Reader, header: Line, info: Header, ctx: Ctx): Parse
       if (!ctx.objectArrayColumns && hasFixedField(info.fields)) {
         throw toonError(header.number, 'invalid array header')
       }
+      const rowDepth = yield* reader.contentDepth(header.depth + 1, ctx)
       const lines: ExtensionLine[] = []
       while (true) {
         const line = yield* reader.peek()
         if (line === undefined || line.depth <= header.depth) break
+        if (line.depth < rowDepth) throw toonError(line.number, 'invalid indentation', { column: line.column })
         lines.push(yield* reader.take(ctx))
       }
       yield* emitExtensionRows(
@@ -630,7 +650,7 @@ function* emitArray(reader: Reader, header: Line, info: Header, ctx: Ctx): Parse
         lines,
         info.length,
         info.delimiter,
-        header.depth + 1,
+        rowDepth,
         header.number,
         ctx,
       )
@@ -651,12 +671,13 @@ function* emitArray(reader: Reader, header: Line, info: Header, ctx: Ctx): Parse
     return
   }
 
-  // List form: items at depth +1, each `- …` or the bare `-` (§9.4, §10).
+  // Only at the list's item depth does a leading hyphen introduce an item.
+  const itemDepth = yield* reader.contentDepth(header.depth + 1, ctx)
   let items = 0
   while (true) {
     const line = yield* reader.peek()
     if (line === undefined || line.depth <= header.depth) break
-    if (line.depth !== header.depth + 1) throw toonError(line.number, 'over-indented line', { column: line.depth * ctx.indentSize + 1 })
+    assertDepth(line, itemDepth)
     if (!line.content.startsWith('- ') && line.content !== '-') break
     yield* reader.take(ctx)
     if (items === 0) reader.spanActive++
@@ -723,7 +744,7 @@ function* emitListItem(reader: Reader, line: Line, ctx: Ctx): ParserGenerator {
     while (true) {
       const next = yield* reader.peek()
       if (next === undefined || next.depth !== line.depth + 1) break
-      if (next.content.startsWith('- ') || next.content === '-') break
+      // At field depth a leading hyphen belongs to the key (§5.2).
       yield* reader.take(ctx)
       yield* emitEntry(reader, next, next.content, line.depth + 1, ctx, seen)
     }
@@ -741,12 +762,12 @@ function* emitListItem(reader: Reader, line: Line, ctx: Ctx): ParserGenerator {
 function* emitTabularRows(reader: Reader, header: Line, info: Header, ctx: Ctx): ParserGenerator {
   const fields = info.fields as FieldNode[]
   const leafCount = countLeaves(fields)
-  const rowDepth = header.depth + 1
+  const rowDepth = yield* reader.contentDepth(header.depth + 1, ctx)
   let rows = 0
   while (true) {
     const line = yield* reader.peek()
     if (line === undefined || line.depth <= header.depth) break
-    if (line.depth !== rowDepth) throw toonError(line.number, 'over-indented line', { column: line.depth * ctx.indentSize + 1 })
+    assertDepth(line, rowDepth)
     if (!isTabularRow(line.content, info.delimiter)) break
     yield* reader.take(ctx)
     if (rows === 0) reader.spanActive++
@@ -790,14 +811,14 @@ function* emitKeyedObject(reader: Reader, header: Line, info: Header, ctx: Ctx):
   const fields = info.fields as FieldNode[]
   assertNoDuplicateFields(fields, header.number, ctx)
   const leafCount = countLeaves(fields)
-  const entryDepth = header.depth + 1
   yield { type: 'startObject', line: header.number }
+  const entryDepth = yield* reader.contentDepth(header.depth + 1, ctx)
   const seen = new Set<string>()
   let rows = 0
   while (true) {
     const line = yield* reader.peek()
     if (line === undefined || line.depth <= header.depth) break
-    if (line.depth !== entryDepth) throw toonError(line.number, 'over-indented line', { column: line.depth * ctx.indentSize + 1 })
+    assertDepth(line, entryDepth)
     const colon = findUnquoted(line.content, ':')
     if (colon === -1) throw toonError(line.number, 'expected a keyed entry row')
     yield* reader.take(ctx)
