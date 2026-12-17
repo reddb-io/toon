@@ -8,13 +8,13 @@ import { decodeStream } from '../decode/stream.js';
 import { encode, encodeLines } from '../encode/serialize.js';
 import { CliError } from './errors.js';
 import { formatInputLabel, readInput, readLinesFromSource, writeStream, } from './io.js';
-import { jsonStreamFromEvents } from './json-from-events.js';
+import { jsonStreamFromEvents, lastValuePerKey } from './json-from-events.js';
 import { formatStatistics } from './tokens.js';
 export async function encodeToToon(config) {
     const { io } = config;
     const jsonContent = await readInput(config.input, io);
     const data = parseJson(jsonContent);
-    const encodeOptions = { delimiter: config.delimiter, indentSize: config.indentSize };
+    const encodeOptions = { profile: config.profile, delimiter: config.delimiter, indentSize: config.indentSize };
     if (!config.shouldPrintStats) {
         await writeStream(encodeLines(data, encodeOptions), {
             outputPath: config.output,
@@ -34,12 +34,14 @@ export async function encodeToToon(config) {
 }
 export async function decodeToJson(config) {
     const { io } = config;
-    const lineSource = readLinesFromSource(config.input, config.strict, io);
+    const lineSource = readLinesFromSource(config.input, io);
     const events = decodeStream(lineSource, {
+        profile: config.profile,
         indentSize: config.indentSize,
         strict: config.strict,
     });
-    await writeStream(jsonStreamFromEvents(events, config.indentSize), {
+    const outputEvents = config.strict ? events : lastValuePerKey(events);
+    await writeStream(jsonStreamFromEvents(outputEvents, config.indentSize), {
         outputPath: config.output,
         separator: '',
         io,
@@ -55,8 +57,8 @@ export async function checkInput(config) {
     const { io } = config;
     const label = formatInputLabel(config.input, io);
     if (config.mode === 'decode') {
-        const lineSource = readLinesFromSource(config.input, config.strict, io);
-        const events = decodeStream(lineSource, { indentSize: config.indentSize, strict: config.strict });
+        const lineSource = readLinesFromSource(config.input, io);
+        const events = decodeStream(lineSource, { profile: config.profile, indentSize: config.indentSize, strict: config.strict });
         for await (const _event of events) {
             // Draining the stream is the validation; nothing is kept.
         }
@@ -64,7 +66,7 @@ export async function checkInput(config) {
         return;
     }
     const data = parseJson(await readInput(config.input, io));
-    for (const _line of encodeLines(data, { delimiter: config.delimiter, indentSize: config.indentSize })) {
+    for (const _line of encodeLines(data, { profile: config.profile, delimiter: config.delimiter, indentSize: config.indentSize })) {
         // Encoding proves the value fits TOON; the lines are discarded.
     }
     io.stderr(`✔ Valid JSON \`${label}\`\n`);

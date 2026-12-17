@@ -47,6 +47,7 @@ pub(super) fn format_values(values: &[Value], options: &Options) -> Result<Strin
                 let encoded = encode_with_options(
                     value,
                     EncodeOptions {
+                        profile: options.profile,
                         primitive_array_columns: options.primitive_array_columns,
                         object_array_columns: options.object_array_columns,
                         cyclic_discriminated_arrays: options.cyclic_discriminated_arrays,

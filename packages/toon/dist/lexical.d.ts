@@ -15,13 +15,23 @@ export declare function unterminatedString(line: any): import("./errors.js").Too
 export declare function parseScalar(value: any, line: any): any;
 /** Token trimming is exactly U+0020 (§12); NBSP, HTAB and other whitespace are content. */
 export declare function trimSpaces(text: any): any;
-/** Returns `[key, quoted]`. An empty key is only legal when it was quoted. */
-export declare function parseKey(value: any, line: any): any[];
+export declare function parseToonlScalar(value: any, line: any): any;
+export declare function parseToonlKey(value: any, line: any): any;
 export declare function parseQuotedString(value: any, line: any): string;
-/** Splits on unquoted occurrences of `delimiter`, preserving empty tokens (§11.2). */
+/**
+ * Splits on the active delimiter, quote-aware, preserving empty tokens and
+ * trimming exactly U+0020 around each token (§11.2). Content that trims to
+ * nothing is zero cells.
+ */
+export declare function splitCells(content: string, delimiter: string): string[];
+/** Row/key-value disambiguation at row depth (§9.3). */
+export declare function isTabularRow(content: string, delimiter: string): boolean;
+/** TOONL always requires balanced quotes, including in a row under construction. */
 export declare function splitDelimited(value: any, delimiter: any, line: any): any[];
-/** Index of the first `needle` outside a quoted string, or `-1`. */
-export declare function findUnquoted(value: any, needle: any, line: any): any;
+/** §5.2: a span without a closing quote protects the rest of this line.
+ * Only token decoding determines whether the opening quote was structural. */
+export declare function findUnquoted(value: any, needle: any): any;
+export declare function isKeyValueContent(content: string, line: number): boolean;
 /**
  * A decoder-visible number: `-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?`.
  * Leading zeros in the integer part make the token a string (§4).

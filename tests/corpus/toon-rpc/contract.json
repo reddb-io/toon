@@ -3,9 +3,9 @@
   "schemaVersion": "toon-rpc-fixtures-v1",
   "protocolVersion": "1.0",
   "toonCheckpoint": {
-    "version": "4.1.1",
+    "version": "4.4.0",
     "repository": "toon-format/spec",
-    "revision": "62f16b369408180f1faf1cba7da1b46d1f336f12"
+    "revision": "d09c3d33e37389345a74bd96981eb96dd9be6c5e"
   },
   "handlers": {
     "fixture.ok": {

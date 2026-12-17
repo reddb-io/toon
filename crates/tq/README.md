@@ -20,11 +20,16 @@ cargo install reddb-io-tq --version 0.20.0
 ## Usage
 
 ```text
-tq [-p toon|json|toonl|yaml|yml|xml] [-o toon|json|toonl|xml] [-r] [-c] [-j] [-S] [-e] [-n|--null-input] [-s|--slurp] [-R|--raw-input] [--arg name value] [--argjson name json] [--stats] [--strict|--no-strict] [--delimiter comma|tab|pipe] [--primitive-array-columns] [--object-array-columns] [--cyclic-discriminated-arrays] <query> [file]
+tq [-p toon|json|toonl|yaml|yml|xml] [-o toon|json|toonl|xml] [-r] [-c] [-j] [-S] [-e] [-n|--null-input] [-s|--slurp] [-R|--raw-input] [--arg name value] [--argjson name json] [--stats] [--profile canonical|reddb] [--strict|--no-strict] [--delimiter comma|tab|pipe] [--primitive-array-columns] [--object-array-columns] [--cyclic-discriminated-arrays] <query> [file]
 tq trim --keep-last N [--in-place] [FILE]
 tq close [--per-lane|--interleaved] [FILE]
-tq check [-p toon|toonl] [FILE]
+tq check [-p toon|toonl] [--profile canonical|reddb] [FILE]
 ```
+
+`--profile canonical` applies standard TOON syntax to input and output, including
+when extension flags are set. `--profile reddb` retains the historical default.
+The profile is independent of `--strict` and leaves TOONL records unchanged.
+See [Choosing a profile](../../docs/toon-reddb-spec.md#choosing-a-profile).
 
 Format matrix:
 
@@ -182,7 +187,7 @@ operand list.
 ### Encode token statistics
 
 `--stats` uses the tokenx 1.3.0 estimation rules, matching the estimator pinned
-by the upstream TOON 4.1.1 CLI. This is a fast, model-independent heuristic,
+by the upstream TOON 4.4.0 CLI. This is a fast, model-independent heuristic,
 not an exact count from a model-specific tokenizer. The version and rules are
 part of `tq`'s compatibility contract.
 
@@ -197,12 +202,17 @@ piped. Statistics are diagnostics on stderr:
 As in the upstream CLI, `--stats` has no effect when the operation is not a
 JSON-to-TOON conversion. Both stdin and `.json` file inputs are supported.
 
-## TOON v4.1 output and extensions
+## TOON v4.4 output and extensions
 
-TOON input is strict v4.1 by default; `--no-strict` is an explicit legacy
-recovery mode. Output is canonical v4.1 unless one of the three local wire
+TOON input is strict v4.4 by default; `--no-strict` is an explicit legacy
+recovery mode. Output is canonical v4.4 unless one of the three local wire
 extension flags below is enabled. Nested field groups and keyed tabular form
-are already canonical v4.1 and are selected automatically for eligible values.
+are already canonical v4.4 and are selected automatically for eligible values.
+
+With `--no-strict`, a valid TOON count larger than the platform's integer
+range is advisory. For `a[99999999999999999999]: 1`, the query `.a | length`
+returns `1` and identity output in TOON uses `a[1]: 1`. Strict mode reports
+the count mismatch. Both modes reject malformed counts and incomplete rows.
 
 For example, canonical conversion needs no feature flag:
 
@@ -219,7 +229,7 @@ people[2:]{first,last}:
 
 The remaining flags map to opt-in fields on
 `reddb_io_toon::EncodeOptions`; their wire formats are userland-only and
-fall back losslessly to canonical v4.1 when a value is ineligible.
+fall back losslessly to canonical v4.4 when a value is ineligible.
 
 ## `--primitive-array-columns`
 

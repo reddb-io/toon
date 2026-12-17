@@ -1,0 +1,59 @@
+{
+  "category": "decode",
+  "tests": [
+    {
+      "name": "rejects an extra tabular cell even with advisory counts",
+      "input": "items[1]{a}:\n  1,2",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "rejects a short tabular row even with advisory counts",
+      "input": "items[3]{id,name}:\n  1,Ada\n  2",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "rejects missing keyed cells instead of creating empty strings",
+      "input": "m[1:]{a,b}:\n  k: 1",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "rejects an empty keyed payload for a one-field header",
+      "input": "m[1:]{a}:\n  k:",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "checks flattened width for nested keyed fields",
+      "input": "m[1:]{id,pos{x,y}}:\n  k: 1,2",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "rejects an extra cell in a keyed row with a pipe delimiter",
+      "input": "m[1:|]{a|b}:\n  k: 1|2|3",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "a colon inside quotes is not the keyed row separator",
+      "input": "u[1:]{x}:\n  \"not:a-key\"",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "keeps extra complete rows and explicitly empty cells",
+      "input": "items[1]{a,b}:\n  1,\n  2,\"\"",
+      "options": { "strict": false },
+      "expected": { "items": [{ "a": 1, "b": "" }, { "a": 2, "b": "" }] }
+    },
+    {
+      "name": "quoted separators and complete extra keyed rows remain valid",
+      "input": "m[1:|]{a|b}:\n  \"a:b\": \"x|y\"|\"\"\n  z: 2|3",
+      "options": { "strict": false },
+      "expected": { "m": { "a:b": { "a": "x|y", "b": "" }, "z": { "a": 2, "b": 3 } } }
+    }
+  ]
+}

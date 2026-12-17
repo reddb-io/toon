@@ -175,10 +175,10 @@ test('`--delimiter` accepts the upstream literals and the readable names', async
   }
 })
 
-test('`--indent` follows upstream decimal parseInt semantics', async () => {
+test('`--indent` accepts positive decimal integers', async () => {
   const data = { nested: { deep: { value: 1 } } }
 
-  for (const [flag, indentSize] of [['4', 4], ['0', 0], ['007', 7], ['2.9', 2], ['4abc', 4]]) {
+  for (const [flag, indentSize] of [['1', 1], ['4', 4], ['007', 7]]) {
     const run = await runCliInProcess([`--indent=${flag}`], { stdin: JSON.stringify(data) })
 
     assert.equal(run.stdout, `${encode(data, { indentSize })}\n`)
@@ -206,11 +206,13 @@ test('`--indent` sets the indentation of decoded JSON', async () => {
   assert.equal(run.exitCode, 0)
 })
 
-test('a zero `--indent` rejects non-empty TOON input, as the decoder does', async () => {
-  const run = await runCliInProcess(['--decode', '--indent', '0'], { stdin: 'a: 1\n' })
-
+test('invalid indentation is rejected before touching the destination', async () => {
+  const cwd = createDirectory({ 'input.json': '{"a":{"b":1}}', 'out.toon': 'keep' })
+  const run = await runCliInProcess(['input.json', '--indent=0', '-o', 'out.toon'], { cwd })
   assert.equal(run.exitCode, 1)
-  assert.match(run.stderr, /invalid indentation/)
+  assert.equal(run.stdout, '')
+  assert.equal(run.stderr, '✖ Invalid indent value: 0\n')
+  assert.equal(readOutput(cwd, 'out.toon'), 'keep')
 })
 
 test('`--no-strict` admits tab indentation that strict decoding rejects', async () => {
@@ -224,16 +226,81 @@ test('`--no-strict` admits tab indentation that strict decoding rejects', async 
   assert.equal(strict.exitCode, 1)
 })
 
-test('`--no-strict` also replaces ill-formed UTF-8 instead of refusing it', async () => {
-  const illFormed = new Uint8Array([0x61, 0x3A, 0x20, 0xFF, 0x0A])
+test('invalid UTF-8 fails for stdin, files and --check in both modes', async () => {
+  for (const [mode, bad] of [
+    ['-d', Buffer.from([0x61, 0x3a, 0x20, 0xff, 0x0a])],
+    ['-d', Buffer.from([0x61, 0x3a, 0x20, 0xe2, 0x82])],
+    ['-e', Buffer.from([0x22, 0xff, 0x22])],
+  ]) {
+    const cwd = createDirectory({ 'input.txt': bad, 'out.txt': 'keep' })
+    for (const strict of ['--strict', '--no-strict']) {
+      for (const source of [[], ['input.txt']]) {
+        for (const target of [[], ['--check'], ['-o', 'out.txt']]) {
+          const args = [mode, strict, ...source, ...target]
+          const run = await runCliInProcess(args, { cwd, stdin: bad })
+          assert.deepEqual(run, {
+            exitCode: 1, stdout: '', stderr: '✖ Input is not valid UTF-8\n',
+          }, args.join(' '))
+          assert.equal(readOutput(cwd, 'out.txt'), 'keep')
+        }
+      }
+    }
+  }
+})
 
-  const strict = await runCliInProcess(['--decode'], { stdin: illFormed })
-  assert.equal(strict.exitCode, 1)
-  assert.match(strict.stderr, /Input is not valid UTF-8\. Pass --no-strict/)
+test('UTF-8 split between chunks and a literal replacement character survive', async () => {
+  const bytes = Buffer.from('a: 🌙�\n')
+  const stdin = [bytes.subarray(0, 4), bytes.subarray(4, 6), bytes.subarray(6)]
+  for (const strict of ['--strict', '--no-strict']) {
+    const run = await runCliInProcess(['-d', strict], { stdin })
+    assert.equal(run.exitCode, 0)
+    assert.deepEqual(JSON.parse(run.stdout), { a: '🌙�' })
+  }
+  const tail = Buffer.from([0xf0, 0x9f])
+  const late = await runCliInProcess(['-d', '--no-strict'], { stdin: [bytes, tail] })
+  assert.equal(late.exitCode, 1)
+  assert.equal(late.stdout, '')
+})
 
-  const lenient = await runCliInProcess(['--decode', '--no-strict'], { stdin: illFormed })
-  assert.deepEqual(JSON.parse(lenient.stdout), { a: '\uFFFD' })
-  assert.equal(lenient.exitCode, 0)
+test('tolerant decode and check reject content after the root before skipping unread bytes', async () => {
+  for (const root of ['[]', '[2]: 1,2']) {
+    const stdin = [Buffer.from(`${root}\njunk: 3\n`), Buffer.from([0xff])]
+    for (const flags of [[], ['--check']]) {
+      const run = await runCliInProcess(['-d', '--no-strict', ...flags], { stdin })
+      assert.equal(run.exitCode, 1)
+      assert.match(run.stderr, /line 2: expected end of document/)
+      assert.equal(run.stdout, '')
+    }
+  }
+})
+
+test('late invalid UTF-8 leaves an existing file intact after a write batch', async () => {
+  const rows = ('  1,' + 'x'.repeat(1024) + '\n').repeat(100)
+  const input = Buffer.concat([Buffer.from(`[101]{id,text}:\n${rows}  2,`), Buffer.from([0xf0, 0x9f])])
+  const cwd = createDirectory({ 'in.toon': input, 'out.json': 'previous' })
+  for (const mode of ['--strict', '--no-strict']) {
+    const run = await runCliInProcess(['in.toon', mode, '-o', 'out.json'], { cwd })
+    assert.equal(run.exitCode, 1)
+    assert.equal(run.stderr, '✖ Input is not valid UTF-8\n')
+    assert.equal(run.stdout, '')
+    assert.equal(readOutput(cwd, 'out.json'), 'previous')
+    assert.deepEqual(readdirSync(cwd).sort(), ['in.toon', 'out.json'])
+  }
+})
+
+test('duplicate keys stay strict errors and use the last value only in tolerant mode', async () => {
+  const stdin = 'a: 1\nb: 3\na: 2\n'
+  const cwd = createDirectory({ 'out.json': 'previous' })
+  const failed = await runCliInProcess(['-d', '-o', 'out.json'], { cwd, stdin })
+  assert.equal(failed.exitCode, 1)
+  assert.match(failed.stderr, /duplicate object key/)
+  assert.equal(readOutput(cwd, 'out.json'), 'previous')
+  const ok = await runCliInProcess(['-d', '--no-strict', '--indent', '4', '-o', 'out.json'], { cwd, stdin })
+  assert.equal(ok.exitCode, 0)
+  assert.equal(readOutput(cwd, 'out.json'), '{\n    "a": 2,\n    "b": 3\n}\n')
+  const check = await runCliInProcess(['-d', '--no-strict', '--check'], { stdin })
+  assert.equal(check.exitCode, 0)
+  assert.equal(check.stdout, '')
 })
 
 test('`--stats` keeps its estimates on stderr and the payload on stdout', async () => {
@@ -324,12 +391,14 @@ test('an invalid delimiter is rejected before any conversion runs', async () => 
   assert.equal(run.exitCode, 1)
 })
 
-test('a non-numeric or negative `--indent` is rejected with the raw value', async () => {
-  for (const value of ['abc', '-1', '-42']) {
-    const run = await runCliInProcess(['--indent', value], { stdin: '{}' })
-
-    assert.equal(run.stderr, `✖ Invalid indent value: ${value}\n`)
-    assert.equal(run.exitCode, 1)
+test('invalid `--indent` fails before encode, decode or check', async () => {
+  for (const value of ['abc', '-1', '-42', '0', '1.5', '4spaces', 'Infinity']) {
+    for (const flags of [['-e'], ['-d'], ['-d', '--check']]) {
+      const run = await runCliInProcess([...flags, '--indent', value], { stdin: '' })
+      assert.equal(run.stderr, `✖ Invalid indent value: ${value}\n`)
+      assert.equal(run.stdout, '')
+      assert.equal(run.exitCode, 1)
+    }
   }
 })
 

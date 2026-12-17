@@ -43,23 +43,31 @@ test('raw strings returned for containers leave traversal intact', () => {
   assert.equal(output, 'name: "Ada"\nage: "30"')
 })
 
-test('indent options preserve upstream v4.1 edge semantics and alias precedence', () => {
-  const nested = { a: { b: { c: 1 } } }
+test('indentSize and indent reject invalid levels before reading or emitting data', async () => {
+  const unread = { *[Symbol.iterator]() { assert.fail('read input before validating indent') } }
+  for (const size of [0, -1, 1.5, NaN, Infinity, -Infinity]) {
+    for (const options of [{ indentSize: size, indent: 4 }, { indent: size }]) {
+      assert.throws(() => encode({ a: { b: 1 } }, options), RangeError)
+      assert.throws(() => [...encodeLines({}, options)], RangeError)
+      assert.throws(() => decode('', options), RangeError)
+      assert.throws(() => decode('a: 1', { ...options, strict: false }), RangeError)
+      assert.throws(() => decodeFromLines(unread, options), RangeError)
+      await assert.rejects(rootApi.decodeStream(unread, options).next(), RangeError)
+    }
+  }
+  assert.equal(rootApi.detectTruncation('a: 1', { indentSize: 0 }).kind, 'invalid')
+})
 
-  assert.equal(encode(nested, { indentSize: 0 }), 'a:\nb:\nc: 1')
-  assert.equal(encode(nested, { indent: 0 }), 'a:\nb:\nc: 1')
-  assert.equal(encode(nested, { indentSize: 1.5 }), 'a:\n b:\n   c: 1')
-  assert.equal(
-    encode({ a: { b: 1 } }, { indentSize: 0, indent: 4 }),
-    'a:\nb: 1',
-  )
-  assert.throws(() => encode({ a: { b: 1 } }, { indentSize: -1 }), RangeError)
-
-  assert.deepEqual(
-    decode('a:\n    b: 1', { indentSize: 4, indent: 2 }),
-    { a: { b: 1 } },
-  )
-  assert.throws(() => decode('a: 1', { indentSize: 0 }), ToonDecodeError)
+test('positive indentation round-trips and indentSize takes precedence', () => {
+  const nested = { a: { b: 1 } }
+  for (const indentSize of [1, 2, 4]) {
+    const options = { indentSize, indent: 0 }
+    const wire = `a:\n${' '.repeat(indentSize)}b: 1`
+    assert.equal(encode(nested, options), wire)
+    assert.deepEqual(decode(wire, options), nested)
+    assert.equal(encode(nested, { indent: indentSize }), wire)
+    assert.deepEqual(decode(wire, { indent: indentSize }), nested)
+  }
 })
 
 test('decode failures expose stable positioned source and cause semantics', () => {

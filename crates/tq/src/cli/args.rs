@@ -1,14 +1,16 @@
 use std::path::Path;
 
+use reddb_io_toon::ToonProfile;
+
 const USAGE: &str = concat!(
-    "usage: tq [-p toon|json|toonl|yaml|yml|xml] [-o toon|json|toonl|xml] [-r] [-c] [-j] [-S] [-e] [-n|--null-input] [-s|--slurp] [-R|--raw-input] [--arg name value] [--argjson name json] [--stats] [--delimiter comma|tab|pipe] [--indent N] [--strict|--no-strict] [--primitive-array-columns] [--object-array-columns] [--cyclic-discriminated-arrays] <query> [file]\n",
+    "usage: tq [-p toon|json|toonl|yaml|yml|xml] [-o toon|json|toonl|xml] [-r] [-c] [-j] [-S] [-e] [-n|--null-input] [-s|--slurp] [-R|--raw-input] [--arg name value] [--argjson name json] [--stats] [--delimiter comma|tab|pipe] [--indent N] [--profile canonical|reddb] [--strict|--no-strict] [--primitive-array-columns] [--object-array-columns] [--cyclic-discriminated-arrays] <query> [file]\n",
     "subcommands: trim, close, check, jq-check, upgrade"
 );
 const ARG_ERROR: &str = "`--arg` expects a variable name and a value";
 const ARGJSON_ERROR: &str = "`--argjson` expects a variable name and JSON text";
 const TRIM_USAGE: &str = "usage: tq trim --keep-last N [--in-place] [FILE]";
 const CLOSE_USAGE: &str = "usage: tq close [--per-lane|--interleaved] [FILE]";
-const CHECK_USAGE: &str = "usage: tq check [-p toon|toonl] [FILE]";
+const CHECK_USAGE: &str = "usage: tq check [-p toon|toonl] [--profile canonical|reddb] [FILE]";
 const JQ_CHECK_USAGE: &str = "usage: tq jq-check [jq option]... [--] <filter>";
 
 /// One jq 1.7.1 command-line option tq honors with jq-compatible behavior.
@@ -92,6 +94,7 @@ pub(super) struct Options {
     pub(super) delimiter: char,
     pub(super) indent_size: usize,
     pub(super) strict: bool,
+    pub(super) profile: ToonProfile,
     pub(super) primitive_array_columns: bool,
     pub(super) object_array_columns: bool,
     pub(super) cyclic_discriminated_arrays: bool,
@@ -112,6 +115,7 @@ pub(super) struct CloseOptions {
 
 #[derive(Debug)]
 pub(super) struct CheckOptions {
+    pub(super) profile: ToonProfile,
     pub(super) input_path: Option<String>,
     pub(super) input_format: Format,
 }
@@ -132,6 +136,7 @@ pub(super) fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, 
     let mut delimiter = ',';
     let mut indent_size = 2;
     let mut strict = true;
+    let mut profile = ToonProfile::default();
     let mut primitive_array_columns = false;
     let mut object_array_columns = false;
     let mut cyclic_discriminated_arrays = false;
@@ -181,6 +186,15 @@ pub(super) fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, 
                 let value = args.next().ok_or_else(|| USAGE.to_owned())?;
                 indent_size = parse_indent(&value)?;
             }
+            "--profile" => {
+                profile = args
+                    .next()
+                    .ok_or("Missing profile. Expected canonical or reddb")?
+                    .parse()?
+            }
+            value if value.starts_with("--profile=") => {
+                profile = value["--profile=".len()..].parse()?
+            }
             "--strict" => strict = true,
             "--no-strict" => strict = false,
             "--primitive-array-columns" => primitive_array_columns = true,
@@ -203,13 +217,18 @@ pub(super) fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, 
     let input_path = positional.pop();
     let input_format_explicit = input_format.is_some();
     let input_format = input_format.unwrap_or_else(|| detect_input_format(input_path.as_deref()));
+    let output_format = output_format.unwrap_or_else(|| default_output_format(input_format));
+    let reads_toon = input_format == Format::Toon && !raw_input && !null_input;
+    if indent_size == 0 && (reads_toon || output_format == Format::Toon) {
+        return Err("`--indent` expects a positive integer for TOON".to_owned());
+    }
 
     Ok(Options {
         query,
         input_path,
         input_format,
         input_format_explicit,
-        output_format: output_format.unwrap_or_else(|| default_output_format(input_format)),
+        output_format,
         raw_output,
         join_output,
         sort_keys,
@@ -222,6 +241,7 @@ pub(super) fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, 
         stats,
         delimiter,
         indent_size,
+        profile,
         strict,
         primitive_array_columns,
         object_array_columns,
@@ -241,31 +261,13 @@ fn parse_named_pair(
 }
 
 fn parse_indent(value: &str) -> Result<usize, String> {
-    const ERROR: &str = "`--indent` expects a non-negative number";
-
     if value.is_empty() {
         return Ok(2);
     }
-
-    let value = value.trim_start();
-    let (negative, unsigned) = if let Some(rest) = value.strip_prefix('-') {
-        (true, rest)
-    } else if let Some(rest) = value.strip_prefix('+') {
-        (false, rest)
-    } else {
-        (false, value)
-    };
-    let digit_count = unsigned.bytes().take_while(u8::is_ascii_digit).count();
-    if digit_count == 0 {
-        return Err(ERROR.to_owned());
-    }
-    let indent = unsigned[..digit_count]
+    value
+        .trim()
         .parse::<usize>()
-        .map_err(|_| ERROR.to_owned())?;
-    if negative && indent != 0 {
-        return Err(ERROR.to_owned());
-    }
-    Ok(indent)
+        .map_err(|_| "`--indent` expects a non-negative integer".to_owned())
 }
 
 fn parse_delimiter(value: &str) -> Result<char, String> {
@@ -423,6 +425,7 @@ pub(super) fn parse_jq_check_args(
 
 pub(super) fn parse_check_args(args: impl Iterator<Item = String>) -> Result<CheckOptions, String> {
     let mut input_format = None;
+    let mut profile = ToonProfile::default();
     let mut positional = Vec::new();
     let mut args = args.peekable();
 
@@ -435,6 +438,15 @@ pub(super) fn parse_check_args(args: impl Iterator<Item = String>) -> Result<Che
                     return Err(CHECK_USAGE.to_owned());
                 }
                 input_format = Some(format);
+            }
+            "--profile" => {
+                profile = args
+                    .next()
+                    .ok_or("Missing profile. Expected canonical or reddb")?
+                    .parse()?
+            }
+            value if value.starts_with("--profile=") => {
+                profile = value["--profile=".len()..].parse()?
             }
             "--" => {
                 positional.extend(args);
@@ -455,6 +467,7 @@ pub(super) fn parse_check_args(args: impl Iterator<Item = String>) -> Result<Che
         return Err(CHECK_USAGE.to_owned());
     }
     Ok(CheckOptions {
+        profile,
         input_path,
         input_format,
     })

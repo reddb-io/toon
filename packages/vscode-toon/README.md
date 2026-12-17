@@ -8,7 +8,7 @@ line-oriented streaming layer) in VS Code.
 [toon-format](https://github.com/toon-format/spec) team. This extension ships
 under the RedDB name — `reddb-io.reddb-toon`, display name **RedDB Toon** —
 mirroring `@reddb-io/toon` (npm) and `reddb-io-toon` (crates.io), because it
-covers the official v4.1 baseline, three userland wire extensions, and TOONL;
+covers the official v4.4 baseline, three userland wire extensions, and TOONL;
 it deliberately does not claim the plain "toon" name.
 
 ## What it highlights
@@ -18,7 +18,7 @@ it deliberately does not claim the plain "toon" name.
 - Array headers `key[N]{fields}:` with the length marker, the active-delimiter
   symbol (`[N|]`, tab), and the field list.
 - Key-value lines, dotted keys, quoted keys, list items (`- `), quoted strings
-  with the closed TOON v4.1 escape repertoire (unknown escapes flag as invalid),
+  with the closed TOON v4.4 escape repertoire (unknown escapes flag as invalid),
   canonical numbers (leading-zero tokens like `05` stay string-colored, as they
   decode), `true`/`false`/`null`, and the empty array `[]`.
 - Official nested field groups (`customer{name,country}`) and keyed tabular
@@ -41,7 +41,7 @@ A Markdown injection grammar also highlights ```` ```toon ```` and
 ```` ```toonl ```` fenced code blocks — the spec documents in `docs/` are full
 of them.
 
-TOON v4.1 full-line comments are highlighted when `#` is the first character
+TOON v4.4 full-line comments are highlighted when `#` is the first character
 after zero or more spaces. TOONL has no comment syntax, so its language
 configuration deliberately declares none.
 
@@ -68,11 +68,14 @@ same `@reddb-io/toon` codec the npm package ships (vendored into the `.vsix` by
 
 ## Known limits
 
-TextMate grammars are line-based and stateless, so the highlighter cannot track
-the *active delimiter* per segment (all of `,`, `|`, and tab are treated as cell
-separators everywhere) and cannot know which row tags were declared by a
-`[]<tag>{...}:` schema. Both trade-offs only ever over-highlight; they never
-hide structure.
+TOON tables and inline arrays honor the active delimiter. TOONL still
+highlights separators without validating each lane's declared schema.
+Use `reddbToon.profile` to select `canonical` or `reddb` for TOON diagnostics,
+formatting and conversions. The default preserves historical RedDB files.
+
+The TOON grammar adapts [toon-format/vscode #12](https://github.com/toon-format/vscode/pull/12)
+under the [MIT license](LICENSE-toon-vscode.txt), with local syntax for
+array columns, keyed maps and cyclic metadata.
 
 ## Install
 
@@ -101,5 +104,5 @@ every construct the grammars know about.
 ## Tests
 
 ```sh
-pnpm test   # node --test — dependency-free grammar sanity + pattern behavior checks
+pnpm test   # node --test — TextMate tokenization, diagnostics and formatting tests
 ```

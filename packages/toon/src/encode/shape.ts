@@ -14,7 +14,7 @@ export interface ShapeOptions {
   primitiveArrayColumns?: boolean
 }
 
-/** Finds the recursive uniform shape required by v4.1 and extension tables. */
+/** Finds the recursive uniform shape required by v4.4 and extension tables. */
 export function tabularFields(rows: any[], options: ShapeOptions = {}): FieldNode[] | undefined {
   if (options.objectArrayColumns === true) {
     const fixedLength = matrixLength(rows)

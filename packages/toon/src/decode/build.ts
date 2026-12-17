@@ -6,7 +6,6 @@
 
 import type { ToonEvent } from '../events.js'
 import { decodeFromLines as decodeEventsFromLines } from './stream.js'
-import type { DecodeStreamOptions } from './stream.js'
 import { expandCyclicDiscriminatedArrays } from '../cyclic.js'
 import type { DecodeOptions, JsonValue } from '../types.js'
 import { applyReviver } from './reviver.js'
@@ -68,22 +67,20 @@ export function decodeFromLines(
   options?: DecodeOptions,
 ): JsonValue {
   const value = buildValueFromEvents(decodeEventsFromLines(lines, options) as Iterable<ToonEvent>)
-  return options?.reviver ? applyReviver(value, options.reviver) : value
+  const decoded = options?.profile !== 'canonical' && options?.cyclicDiscriminatedArrays === true
+    ? expandCyclicDiscriminatedArrays(value) as JsonValue
+    : value
+  return options?.reviver ? applyReviver(decoded, options.reviver) : decoded
 }
 
 export function decodeValue(input: string, options?: DecodeOptions): JsonValue {
-  const { reviver, ...streamOptions } = options ?? {}
   // A UTF-16 unit never encodes to fewer UTF-8 bytes, so an oversized string
   // fails here without being split; the line classifier counts the rest.
   const maxInputBytes = options?.maxInputBytes ?? 0
   if (maxInputBytes > 0 && maxInputBytes !== Number.POSITIVE_INFINITY && input.length > maxInputBytes) {
     throw new ToonDecodeError(`input exceeds maxInputBytes (${Math.floor(maxInputBytes)})`, { line: 0 })
   }
-  const value = decodeFromLines(linesFromString(input), streamOptions)
-  const decoded = (options?.cyclicDiscriminatedArrays === true
-    ? expandCyclicDiscriminatedArrays(value)
-    : value) as JsonValue
-  return reviver ? applyReviver(decoded, reviver) : decoded
+  return decodeFromLines(linesFromString(input), options)
 }
 
 /** Iterates string lines without allocating a whole-document line array. */

@@ -1,0 +1,220 @@
+{
+  "category": "decode",
+  "tests": [
+    {
+      "name": "bracketed strings in list items",
+      "input": "a[3]:\n  - [2]\n  - a[2]{x,x}\n  - [1,2,3]",
+      "expected": {
+        "a": [
+          "[2]",
+          "a[2]{x,x}",
+          "[1,2,3]"
+        ]
+      }
+    },
+    {
+      "name": "closing brace in a field name with embedded quotes",
+      "input": "a[1]{x\"}\"y}:\n  1",
+      "expected": {
+        "a": [
+          {
+            "x\"}\"y": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "quoted spans shield commas up to the closing quote or end of line",
+      "input": "k[2]: a\"b,c\",d\nu[1]: x\"y,z\nv[1]: x\\\"y,z",
+      "expected": {
+        "k": [
+          "a\"b,c\"",
+          "d"
+        ],
+        "u": [
+          "x\"y,z"
+        ],
+        "v": [
+          "x\\\"y,z"
+        ]
+      }
+    },
+    {
+      "name": "NBSP before brackets and nested groups",
+      "input": "\u00a0[1]: z\n\u00a0\"q\"[1]: w\nn\u00a0[1]: y\na[1]{b\u00a0{c}}:\n  1",
+      "expected": {
+        "\u00a0": [
+          "z"
+        ],
+        "\u00a0\"q\"": [
+          "w"
+        ],
+        "n\u00a0": [
+          "y"
+        ],
+        "a": [
+          {
+            "b\u00a0": {
+              "c": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "quoted spans in literal object and header keys",
+      "input": "a\"b:c\"d: 1\ne\"[1]:\"f: 2\na\"b\"[2]: x,y",
+      "expected": {
+        "a\"b:c\"d": 1,
+        "e\"[1]:\"f": 2,
+        "a\"b\"": [
+          "x",
+          "y"
+        ]
+      }
+    },
+    {
+      "name": "literal C0 control in a quoted token",
+      "input": "val: \"x\u0001y\"",
+      "expected": {
+        "val": "x\u0001y"
+      }
+    },
+    {
+      "name": "bracketed string at the root",
+      "input": "items[2]",
+      "expected": "items[2]"
+    },
+    {
+      "name": "unclosed span in a bare root scalar",
+      "input": "k\"x[2]: 1,2",
+      "expected": "k\"x[2]: 1,2"
+    },
+    {
+      "name": "tabs and NBSP in keys and fields",
+      "input": "a\u00a0: 1\nb\t: 2\nt[1]{\u00a0c}:\n  3",
+      "expected": {
+        "a\u00a0": 1,
+        "b\t": 2,
+        "t": [
+          {
+            "\u00a0c": 3
+          }
+        ]
+      }
+    },
+    {
+      "name": "embedded markers do not open groups or RedDB columns",
+      "input": "rows[1]{a\"{\"b,c\"[2]\"d,e\"z\"{n}}:\n  1,2,3",
+      "expected": {
+        "rows": [
+          {
+            "a\"{\"b": 1,
+            "c\"[2]\"d": 2,
+            "e\"z\"": {
+              "n": 3
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "an open span protects a pipe and a colon in the last cell",
+      "input": "r[1|]{a|b}:\n  ok|x\"|y:z",
+      "expected": {
+        "r": [
+          {
+            "a": "ok",
+            "b": "x\"|y:z"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an open span in a nested tabular cell ends at the line boundary",
+      "input": "r[1]{id,g{v}}:\n  1,x\"y,z",
+      "expected": {
+        "r": [
+          {
+            "id": 1,
+            "g": {
+              "v": "x\"y,z"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a quote after a space in a bare value stays literal",
+      "input": "v: bare \"rest: [1]\nnext: 3",
+      "expected": {
+        "v": "bare \"rest: [1]",
+        "next": 3
+      }
+    },
+    {
+      "name": "literal backslash before an opening quote in an object key",
+      "input": "b\\\"x:y\": z",
+      "expected": {
+        "b\\\"x:y\"": "z"
+      }
+    },
+    {
+      "name": "escape sequences are decoded only in quoted tokens",
+      "input": "k[2]: a\"\\x,b\",c",
+      "expected": {
+        "k": [
+          "a\"\\x,b\"",
+          "c"
+        ]
+      }
+    },
+    {
+      "name": "literal control bytes survive in keys and values",
+      "input": "\"a\u0000\": \"\u0001\t\r\u001f\"",
+      "expected": {
+        "a\u0000": "\u0001\t\r\u001f"
+      }
+    },
+    {
+      "name": "quoted tokens still require a closing quote",
+      "input": "r[2]: a,\"bad",
+      "shouldError": true
+    },
+    {
+      "name": "quoted tokens reject trailing text",
+      "input": "a: \"x\"tail",
+      "shouldError": true
+    },
+    {
+      "name": "an escaped quote does not end a quoted token",
+      "input": "a: \"open\\\"",
+      "shouldError": true
+    },
+    {
+      "name": "a quoted token rejects an unknown escape",
+      "input": "a: \"\\x\"",
+      "shouldError": true
+    },
+    {
+      "name": "quoted field names reject trailing text",
+      "input": "t[0]{\"a\"tail}:",
+      "shouldError": true
+    },
+    {
+      "name": "spaces before an unquoted bracket stay invalid",
+      "input": "key [0]:",
+      "shouldError": true
+    },
+    {
+      "name": "tab before an unquoted brace stays invalid",
+      "input": "k[0]{a\t{b}}:",
+      "shouldError": true
+    },
+    {
+      "name": "quoted key may not be followed by text",
+      "input": "\"key\"x[1]: 1",
+      "shouldError": true
+    }
+  ]
+}

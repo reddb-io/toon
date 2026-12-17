@@ -2,8 +2,8 @@
 
 **Wire version:** 1.0
 **Status:** Normative recovery contract
-**TOON checkpoint:** v4.1.1, `toon-format/spec` revision
-`62f16b369408180f1faf1cba7da1b46d1f336f12`
+**TOON checkpoint:** v4.4.0, `toon-format/spec` revision
+`d09c3d33e37389345a74bd96981eb96dd9be6c5e`
 
 TOON-RPC is an RPC envelope protocol encoded as UTF-8 TOON. It borrows the
 request, notification, response, error, and batch model from JSON-RPC 2.0, but

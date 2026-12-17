@@ -38,9 +38,7 @@ export function parseScalar(value, line) {
   if (value.startsWith('"')) {
     return parseQuotedString(value, line)
   }
-  if (value.includes('"')) {
-    throw invalidQuotedString(line)
-  }
+  // Embedded quotes shield structural characters, but stay in a bare token.
   if (value === 'true') return true
   if (value === 'false') return false
   if (value === 'null') return null
@@ -60,25 +58,31 @@ export function trimSpaces(text) {
   return text.slice(start, end)
 }
 
-/** Returns `[key, quoted]`. An empty key is only legal when it was quoted. */
-export function parseKey(value, line) {
+// TOONL v0.1/v0.2 keep their v4.1 cell and field grammar.
+function parseToonlQuotedString(value, line) {
+  if (/[\u0000-\u0008\u000a-\u001f]/.test(value)) throw invalidQuotedString(line)
+  return parseQuotedString(value, line)
+}
+
+export function parseToonlScalar(value, line) {
+  if (value.startsWith('"')) return parseToonlQuotedString(value, line)
+  if (value.includes('"')) throw invalidQuotedString(line)
+  return parseScalar(value, line)
+}
+
+export function parseToonlKey(value, line) {
   const trimmed = trimSpaces(value)
   if (trimmed.startsWith('"')) {
-    return [parseQuotedString(trimmed, line), true]
+    return parseToonlQuotedString(trimmed, line)
   }
   if (trimmed.includes('"') || /\s/.test(trimmed)) {
     throw toonError(line, 'expected non-empty field name')
   }
-  return [trimmed, false]
+  return trimmed
 }
 
-/**
- * Characters that interrupt a plain run inside a quoted token: the closing
- * quote, an escape, or a C0 control that §7.1 forbids literally (HTAB is
- * tolerated; LF/CR cannot appear because the input is already line-split, but
- * they are still matched so any stray occurrence is rejected).
- */
-const QUOTED_STRING_SPECIAL = /["\\\u0000-\u0008\u000a-\u001f]/g
+// §7.1 permits literal controls except LF, which separates physical lines.
+const QUOTED_STRING_SPECIAL = /["\\\n]/g
 
 export function parseQuotedString(value, line) {
   if (value.charCodeAt(0) !== 0x22) {
@@ -105,13 +109,11 @@ export function parseQuotedString(value, line) {
       throw invalidQuotedString(line)
     }
 
-    if (match[0] !== '\\') {
-      // A literal C0 control other than HTAB must be escaped (§7.1).
-      throw invalidQuotedString(line)
-    }
+    if (match[0] === '\n') throw invalidQuotedString(line)
 
     output += value.slice(index, match.index)
     const escaped = value[match.index + 1]
+    if (escaped === undefined) throw unterminatedString(line)
     index = match.index + 2
     switch (escaped) {
       case '"':
@@ -151,32 +153,54 @@ export function parseQuotedString(value, line) {
   throw unterminatedString(line)
 }
 
-/**
- * Advances past the quoted-string content starting right after an opening
- * quote at `index - 1`, jumping between `\` and `"` with `indexOf` instead of
- * walking character by character. Returns the index just past the closing
- * quote, or throws when the string is unterminated or ends in a dangling
- * escape.
- */
-function skipQuotedRun(value, index, line) {
-  while (true) {
-    const quote = value.indexOf('"', index)
-    const backslash = value.indexOf('\\', index)
-    if (backslash !== -1 && (quote === -1 || backslash < quote)) {
-      if (backslash === value.length - 1) {
-        throw unterminatedString(line)
-      }
-      index = backslash + 2
-      continue
-    }
-    if (quote === -1) {
-      throw unterminatedString(line)
-    }
-    return quote + 1
+/** Return the first position after a quoted span, or -1 for an open span. */
+function skipQuotedRun(value, index) {
+  while (index < value.length) {
+    QUOTED_STRING_SPECIAL.lastIndex = index
+    const match = QUOTED_STRING_SPECIAL.exec(value)
+    if (!match || match[0] === '\n') return -1
+    if (match[0] === '"') return match.index + 1
+    index = match.index + 2
   }
+  return -1
 }
 
-/** Splits on unquoted occurrences of `delimiter`, preserving empty tokens (§11.2). */
+/**
+ * Splits on the active delimiter, quote-aware, preserving empty tokens and
+ * trimming exactly U+0020 around each token (§11.2). Content that trims to
+ * nothing is zero cells.
+ */
+export function splitCells(content: string, delimiter: string): string[] {
+  if (trimSpaces(content) === '') return []
+  const cells: string[] = []
+  let start = 0
+  let inQuotes = false
+  for (let i = 0; i < content.length; i++) {
+    const ch = content[i]
+    if (inQuotes) {
+      if (ch === '\\') i++
+      else if (ch === '"') inQuotes = false
+      continue
+    }
+    if (ch === '"') inQuotes = true
+    else if (ch === delimiter) {
+      cells.push(trimSpaces(content.slice(start, i)))
+      start = i + 1
+    }
+  }
+  cells.push(trimSpaces(content.slice(start)))
+  return cells
+}
+
+/** Row/key-value disambiguation at row depth (§9.3). */
+export function isTabularRow(content: string, delimiter: string): boolean {
+  const colon = findUnquoted(content, ':')
+  if (colon === -1) return true
+  const first = findUnquoted(content, delimiter)
+  return first !== -1 && first < colon
+}
+
+/** TOONL always requires balanced quotes, including in a row under construction. */
 export function splitDelimited(value, delimiter, line) {
   if (value === '') {
     return []
@@ -194,7 +218,8 @@ export function splitDelimited(value, delimiter, line) {
       start = delim + 1
       index = delim + 1
     } else if (quote !== -1) {
-      index = skipQuotedRun(value, quote + 1, line)
+      index = skipQuotedRun(value, quote + 1)
+      if (index === -1) throw unterminatedString(line)
     } else {
       break
     }
@@ -204,23 +229,29 @@ export function splitDelimited(value, delimiter, line) {
   return values
 }
 
-/** Index of the first `needle` outside a quoted string, or `-1`. */
-export function findUnquoted(value, needle, line) {
+/** §5.2: a span without a closing quote protects the rest of this line.
+ * Only token decoding determines whether the opening quote was structural. */
+export function findUnquoted(value, needle) {
   let index = 0
-
-  while (index < value.length) {
+  let found = value.indexOf(needle)
+  while (found !== -1) {
     const quote = value.indexOf('"', index)
-    const found = value.indexOf(needle, index)
-    if (found !== -1 && (quote === -1 || found < quote)) {
-      return found
-    }
-    if (quote === -1) {
-      return -1
-    }
-    index = skipQuotedRun(value, quote + 1, line)
+    if (quote === -1 || found < quote) return found
+    index = skipQuotedRun(value, quote + 1)
+    if (index === -1) return -1
+    if (found < index) found = value.indexOf(needle, index)
   }
-
   return -1
+}
+
+export function isKeyValueContent(content: string, line: number): boolean {
+  const colon = findUnquoted(content, ':')
+  if (colon === -1) return false
+  // Keep the existing fail-before-events behavior for an unclosed first value.
+  let i = colon + 1
+  while (content[i] === ' ') i++
+  if (content[i] === '"' && skipQuotedRun(content, i + 1) === -1) throw unterminatedString(line)
+  return true
 }
 
 /**

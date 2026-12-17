@@ -1,0 +1,71 @@
+[
+  {
+    "name": "tabs-and-comments-before-jumped-field",
+    "input": "outer:\n\t \n # comment\n      x: 1\nend: 2",
+    "strict": false,
+    "events": [
+      { "type": "startObject", "line": 1 },
+      { "type": "key", "key": "outer", "line": 1 },
+      { "type": "startObject", "line": 4 },
+      { "type": "key", "key": "x", "line": 4 },
+      { "type": "primitive", "value": 1, "line": 4 },
+      { "type": "endObject", "line": 4 },
+      { "type": "key", "key": "end", "line": 5 },
+      { "type": "primitive", "value": 2, "line": 5 },
+      { "type": "endObject", "line": 5 }
+    ]
+  },
+  {
+    "name": "hyphen-key-at-item-field-depth",
+    "input": "[2]:\n  - a: 1\n    - y: 2\n  - b",
+    "events": [
+      { "type": "startArray", "length": 2, "line": 1 },
+      { "type": "startObject", "line": 2 },
+      { "type": "key", "key": "a", "line": 2 },
+      { "type": "primitive", "value": 1, "line": 2 },
+      { "type": "key", "key": "- y", "line": 3 },
+      { "type": "primitive", "value": 2, "line": 3 },
+      { "type": "endObject", "line": 3 },
+      { "type": "primitive", "value": "b", "line": 4 },
+      { "type": "endArray", "line": 4 }
+    ]
+  },
+  {
+    "name": "intermediate-dedent-inside-jumped-object",
+    "input": "a:\n    b: 1\n \t\n  c: 2",
+    "strict": false,
+    "events": [
+      { "type": "startObject", "line": 1 },
+      { "type": "key", "key": "a", "line": 1 },
+      { "type": "startObject", "line": 2 },
+      { "type": "key", "key": "b", "line": 2 },
+      { "type": "primitive", "value": 1, "line": 2 }
+    ],
+    "error": {
+      "line": 4
+    }
+  },
+  {
+    "name": "intermediate-dedent-after-tabular-row",
+    "input": "[2]{v}:\n    1\n  2",
+    "strict": false,
+    "events": [
+      { "type": "startArray", "length": 2, "line": 1 },
+      { "type": "startObject", "line": 2 },
+      { "type": "key", "key": "v", "line": 2 },
+      { "type": "primitive", "value": 1, "line": 2 },
+      { "type": "endObject", "line": 2 }
+    ],
+    "error": {
+      "line": 3
+    }
+  },
+  {
+    "name": "tab-only-line-still-invalid-when-strict",
+    "input": "a: 1\n\t\nb: 2",
+    "events": [],
+    "error": {
+      "line": 2
+    }
+  }
+]

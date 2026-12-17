@@ -30,14 +30,14 @@ const binHarness = fileURLToPath(new URL('./bin-harness.mjs', import.meta.url))
 const upstreamTests = 'vendor/toon/packages/cli/test'
 const upstreamTestRoot = fileURLToPath(
   new URL('../../vendor/toon/packages/cli/test/', import.meta.url),
-)
+).replaceAll('\\', '/')
 
 function adaptUpstreamCli() {
   return {
     name: 'adapt-upstream-cli',
     enforce: 'pre',
     resolveId(source, importer) {
-      if (source === './utils.ts' && importer?.startsWith(upstreamTestRoot)) {
+      if (source === './utils.ts' && importer?.replaceAll('\\', '/').startsWith(upstreamTestRoot)) {
         return binHarness
       }
     },
@@ -58,7 +58,6 @@ function adaptUpstreamCli() {
   }
 }
 
-const rustTarget = process.env.TOON_CLI_TARGET === 'rust'
 const wholeFileSkips = ledger.entries
   .filter((entry) => entry.case === undefined)
   .map(({ test }) => `${upstreamTests}/${test}`)
@@ -73,9 +72,7 @@ export default defineConfig({
   },
   test: {
     root,
-    include: rustTarget
-      ? [`${upstreamTests}/cli-process.test.ts`]
-      : [`${upstreamTests}/**/*.test.ts`],
+    include: [`${upstreamTests}/**/*.test.ts`],
     exclude: wholeFileSkips,
   },
 })

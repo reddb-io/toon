@@ -1,21 +1,24 @@
 import { canonicalKey, needsQuotes, primitiveText, quoteString } from '../lexical.js';
 import { toonError } from '../errors.js';
 import { DEFAULT_MAX_DEPTH } from '../constants.js';
+import { resolveIndentSize } from '../indent.js';
+import { resolveProfile } from '../profile.js';
 import { isPlainObject, isPrimitive, normalizeValue } from './normalize.js';
 import { isRawString } from './raw-string.js';
 import { applyReplacer } from './replacer.js';
 import { keyedFields, tabularFields } from './shape.js';
 import { cyclicDiscriminatedArrayWire } from '../cyclic.js';
-/** Encodes normalized JSON using the canonical v4.1 forms. */
+/** Encodes normalized JSON using the canonical v4.4 forms. */
 export function encode(input, options = {}) {
     return Array.from(encodeLines(input, options)).join('\n');
 }
 /** Encodes normalized JSON as TOON lines without trailing newlines. */
 export function encodeLines(input, options = {}) {
+    const extensions = resolveProfile(options.profile) === 'reddb';
     const delimiter = options.delimiter ?? ',';
     if (![',', '|', '\t'].includes(delimiter))
         throw new TypeError('invalid delimiter');
-    const indentSize = options.indentSize ?? options.indent ?? 2;
+    const indentSize = resolveIndentSize(options);
     const rawMaxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
     const maxDepth = rawMaxDepth === Number.POSITIVE_INFINITY
         ? 0
@@ -28,10 +31,10 @@ export function encodeLines(input, options = {}) {
         delimiter,
         indentSize,
         maxDepth,
-        primitiveArrayColumns: options.primitiveArrayColumns === true,
-        objectArrayColumns: options.objectArrayColumns === true,
+        primitiveArrayColumns: extensions && options.primitiveArrayColumns === true,
+        objectArrayColumns: extensions && options.objectArrayColumns === true,
     };
-    if (options.cyclicDiscriminatedArrays === true) {
+    if (extensions && options.cyclicDiscriminatedArrays === true) {
         const cyclic = cyclicDiscriminatedArrayWire(value);
         if (cyclic !== undefined)
             return cyclic.trimEnd().split('\n');

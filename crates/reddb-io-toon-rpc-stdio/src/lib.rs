@@ -35,6 +35,16 @@ mod tests {
     use reddb_io_toon_rpc::DuplexTransport;
 
     #[tokio::test]
+    async fn missing_child_is_reported_as_a_transport_error() {
+        // An executable is a file, so a child path beneath it cannot exist.
+        let missing = std::env::current_exe().unwrap().join("missing");
+        assert!(matches!(
+            spawn(&mut Command::new(missing)),
+            Err(RpcError::TransportError(message)) if !message.is_empty()
+        ));
+    }
+
+    #[tokio::test]
     async fn frames_cross_the_child_pipes_intact() {
         // `cat` echoes every frame, so each document must come back whole.
         let (transport, mut child) = spawn(&mut Command::new("cat")).unwrap();

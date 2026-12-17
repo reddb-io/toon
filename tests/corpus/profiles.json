@@ -1,0 +1,20 @@
+[
+  {"input":"[1]{id,tags[;]}:\n  1,a;b","canonical":[{"id":1,"tags[;]":"a;b"}],"reddb":[{"id":1,"tags":["a","b"]}]},
+  {"input":"[1]{id,\"tags[;]\"}:\n  1,a;b","canonical":[{"id":1,"tags[;]":"a;b"}],"reddb":[{"id":1,"tags[;]":"a;b"}]},
+  {"input":"[1]{id,point[2]}:\n  1,2,3","canonical":null,"reddb":[{"id":1,"point":[2,3]}]},
+  {"input":"[1]{id,point[2]}:\n  1,2","canonical":[{"id":1,"point[2]":2}],"reddb":null},
+  {"input":"[1]{id,kids{x}}:\n  1,2\n    7\n    8","canonical":null,"reddb":[{"id":1,"kids":[{"x":7},{"x":8}]}]},
+  {"input":"[1]{id,kids{x}}:\n  1,0","canonical":[{"id":1,"kids":{"x":0}}],"reddb":[{"id":1,"kids":{"x":0}}]},
+  {"input":"[1]{id,n{x,y}}:\n  1,2,3","canonical":[{"id":1,"n":{"x":2,"y":3}}],"reddb":[{"id":1,"n":{"x":2,"y":3}}]},
+  {"input":"[1|]{id,tags[;]}:\n  1|a;b","canonical":null,"reddb":[{"id":1,"tags":["a","b"]}]},
+  {"input":"[1|]{id|tags[;]}:\n  1|a;b","canonical":[{"id":1,"tags[;]":"a;b"}],"reddb":[{"id":1,"tags":["a","b"]}]},
+  {"input":"[1]{tags[]}:\n  a","canonical":[{"tags[]":"a"}],"reddb":null},
+  {"input":"[1]{id,tags[|]}:\n  1,a|b","canonical":null,"reddb":[{"id":1,"tags":["a","b"]}]},
+  {"input":"[1]{id,n{tags[;]}}:\n  1,a;b","canonical":[{"id":1,"n":{"tags[;]":"a;b"}}],"reddb":[{"id":1,"n":{"tags":["a","b"]}}]},
+  {"input":"items[1]{id,tags[;]}:\n  1,a;b","canonical":{"items":[{"id":1,"tags[;]":"a;b"}]},"reddb":{"items":[{"id":1,"tags":["a","b"]}]}},
+  {"input":"[1]{[],x}:\n  1,2","canonical":[{"[]":1,"x":2}],"reddb":null},
+  {"input":"[1]{id,tags[,]}:\n  1,a,b","canonical":[{"id":1,"tags[":"a","]":"b"}],"reddb":null},
+  {"input":"items[2]{id,tags[;],kids{x}}:\n  1,a;b,2\n    7\n    8\n  2,c;d,0","canonical":null,"reddb":{"items":[{"id":1,"tags":["a","b"],"kids":[{"x":7},{"x":8}]},{"id":2,"tags":["c","d"],"kids":[]}]}},
+  {"input":"[1\t]{id\ttags[;]}:\n  1\ta;b","canonical":[{"id":1,"tags[;]":"a;b"}],"reddb":[{"id":1,"tags":["a","b"]}]},
+  {"input":"[1]:\n  - data[1]{id,tags[;]}:\n      1,a;b","canonical":[{"data":[{"id":1,"tags[;]":"a;b"}]}],"reddb":[{"data":[{"id":1,"tags":["a","b"]}]}]}
+]

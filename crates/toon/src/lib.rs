@@ -1,6 +1,6 @@
 //! TOON (Token-Oriented Object Notation) parser and serializer.
 //!
-//! TOON v4.1 is the only codec. The pre-v4 engine and its `Legacy*` API are
+//! TOON v4.4 is the only codec. The pre-v4 engine and its `Legacy*` API are
 //! gone, and so is every name that told the two apart: the API is unsuffixed
 //! because there is nothing else to distinguish it from.
 

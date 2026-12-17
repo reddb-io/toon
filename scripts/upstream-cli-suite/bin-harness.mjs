@@ -52,8 +52,7 @@ export function mockStdin(input) {
 }
 
 export async function runCli(argv, options = {}) {
-  const result = await execute(argv, { ...options, stdin })
-  return { ...result, exitCode: result.exitCode === 0 ? undefined : result.exitCode }
+  return execute(argv, { ...options, stdin })
 }
 
 export function runCliProcess(argv, options = {}) {

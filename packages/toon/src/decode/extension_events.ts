@@ -2,7 +2,7 @@
 
 import type { ToonEvent } from '../events.js'
 import { toonError } from '../errors.js'
-import { findUnquoted, parseScalar, splitDelimited } from '../lexical.js'
+import { isTabularRow, parseScalar, splitCells } from '../lexical.js'
 
 export interface ExtensionFieldNode {
   name: string
@@ -86,9 +86,9 @@ function* emitStructuredRows(
     if (line === undefined || line.depth < rowDepth) break
     if (line.depth > rowDepth) throw toonError(line.number, 'invalid indentation')
     if (line.blankBefore && options.strict) throw toonError(line.blankLine, 'blank line inside array')
-    if (!isTabularRow(line.content, delimiter, line.number)) break
+    if (!isTabularRow(line.content, delimiter)) break
 
-    const cells = splitDelimited(line.content, delimiter, line.number)
+    const cells = splitCells(line.content, delimiter)
     const state: RowState = {
       cellIndex: 0,
       nextIndex: cursor.index + 1,
@@ -119,7 +119,7 @@ function* emitStructuredRows(
 
   if (rows !== length) throw lengthMismatch(lines, cursor.index, fallbackLine)
   const next = lines[cursor.index]
-  if (next !== undefined && next.depth >= rowDepth && isTabularRow(next.content, delimiter, next.number)) {
+  if (next !== undefined && next.depth >= rowDepth && isTabularRow(next.content, delimiter)) {
     throw toonError(next.number, 'array length mismatch')
   }
 }
@@ -169,7 +169,7 @@ function* emitStructuredField(
 
   if (field.listDelimiter !== undefined) {
     const cell = takeCell(cells, state, line.number)
-    const values = splitDelimited(cell, field.listDelimiter, line.number)
+    const values = splitCells(cell, field.listDelimiter)
     yield { type: 'startArray', length: values.length, line: line.number }
     for (const value of values) {
       yield { type: 'primitive', value: parseScalar(value, line.number), line: line.number }
@@ -317,12 +317,12 @@ function validateRows(
       if (
         line === undefined || line.depth !== rowDepth ||
         (line.blankBefore && options.strict) ||
-        !isTabularRow(line.content, delimiter, line.number)
+        !isTabularRow(line.content, delimiter)
       ) return undefined
       const result = validateRow(
         fields,
         childTableFields,
-        splitDelimited(line.content, delimiter, line.number),
+        splitCells(line.content, delimiter),
         delimiter,
         lines,
         index + 1,
@@ -334,7 +334,7 @@ function validateRows(
       consumed += result.consumed
     }
     const next = lines[index]
-    if (next !== undefined && next.depth >= rowDepth && isTabularRow(next.content, delimiter, next.number)) {
+    if (next !== undefined && next.depth >= rowDepth && isTabularRow(next.content, delimiter)) {
       return undefined
     }
   } catch {
@@ -417,13 +417,6 @@ function minimumRowWidth(fields: ExtensionFieldNode[]): number {
     (total, field) => total + (field.children === undefined ? fieldWidth(field) : 1),
     0,
   )
-}
-
-function isTabularRow(content: string, delimiter: string, line: number): boolean {
-  const colon = findUnquoted(content, ':', line)
-  if (colon === -1) return true
-  const delimiterIndex = findUnquoted(content, delimiter, line)
-  return delimiterIndex !== -1 && delimiterIndex < colon
 }
 
 function lengthMismatch(lines: ExtensionLine[], index: number, fallbackLine: number): Error {

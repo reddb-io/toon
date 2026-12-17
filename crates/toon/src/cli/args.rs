@@ -1,6 +1,6 @@
 //! The `toon` CLI argument grammar, hand-rolled so the crate keeps its single
 //! `serde_json` dependency: positional `[input]`, `-o/--output`, `-e/--encode`,
-//! `-d/--decode`, `--delimiter`, `--indent`, `--strict`/`--no-strict`,
+//! `-d/--decode`, `--delimiter`, `--indent`, `--profile`, `--strict`/`--no-strict`,
 //! `--stats`, `--check`, `--verbose`, plus the built-in `--help`/`--version`.
 //!
 //! The TypeScript twin is `packages/toon/src/cli/args.ts`; the shared corpus
@@ -18,6 +18,7 @@ pub struct ParsedArgs {
     pub decode: bool,
     pub delimiter: String,
     pub indent: String,
+    pub profile: String,
     pub strict: bool,
     pub stats: bool,
     pub check: bool,
@@ -35,6 +36,7 @@ impl Default for ParsedArgs {
             decode: false,
             delimiter: ",".to_owned(),
             indent: "2".to_owned(),
+            profile: "reddb".to_owned(),
             strict: true,
             stats: false,
             check: false,
@@ -80,6 +82,11 @@ const OPTIONS: &[OptionDef] = &[
     },
     OptionDef {
         name: "indent",
+        alias: None,
+        kind: Kind::Value,
+    },
+    OptionDef {
+        name: "profile",
         alias: None,
         kind: Kind::Value,
     },
@@ -131,6 +138,7 @@ pub const HELP_TEXT: &str = concat!(
     "  -d, --decode           Decode TOON to JSON (auto-detected by default)\n",
     "      --delimiter <c>    Delimiter for rows and inline arrays: comma (,), tab (\\t), or pipe (|)\n",
     "      --indent <number>  Indentation size (default: 2)\n",
+    "      --profile <name>   TOON syntax: canonical or reddb (default: reddb)\n",
     "      --strict           Strict decode validation (disable with --no-strict)\n",
     "      --stats            Show token statistics\n",
     "      --check            Validate the input without writing any output\n",
@@ -290,6 +298,7 @@ fn assign_value(parsed: &mut ParsedArgs, name: &str, value: &str) {
         "output" => parsed.output = Some(value.to_owned()),
         "delimiter" => parsed.delimiter = value.to_owned(),
         "indent" => parsed.indent = value.to_owned(),
+        "profile" => parsed.profile = value.to_owned(),
         _ => {}
     }
 }

@@ -1,5 +1,5 @@
 /**
- * Event-based streaming decoder (ADR 0006), targeting TOON spec v4.1.
+ * Event-based streaming decoder (ADR 0006), targeting TOON spec v4.4.
  *
  * Consumes TOON lines (without newlines) and yields the six JSON-semantic
  * events, each carrying its 1-based source line. The parser requests lines on
@@ -15,8 +15,10 @@
 
 import type { ToonEvent } from '../events.js'
 import { ToonDecodeError, ToonError, toonError } from '../errors.js'
-import { findUnquoted, parseKey, parseScalar, trimSpaces, unterminatedString } from '../lexical.js'
+import { findUnquoted, isKeyValueContent, isTabularRow, parseQuotedString, parseScalar, splitCells, trimSpaces } from '../lexical.js'
 import { DEFAULT_MAX_DEPTH } from '../constants.js'
+import { resolveIndentSize } from '../indent.js'
+import { resolveProfile, type ToonProfile } from '../profile.js'
 import {
   emitExtensionRows,
   type ExtensionFieldNode,
@@ -24,7 +26,11 @@ import {
 } from './extension_events.js'
 
 export interface DecodeStreamOptions {
+  /** TOON syntax, independent of strict validation. Defaults to 'reddb'. */
+  profile?: ToonProfile
+  /** @deprecated Use indentSize. */
   indent?: number
+  /** Positive integer spaces per nesting level. Defaults to 2. */
   indentSize?: number
   strict?: boolean
   cyclicDiscriminatedArrays?: boolean
@@ -41,6 +47,7 @@ export interface DecodeStreamOptions {
 interface Ctx {
   indentSize: number
   strict: boolean
+  extensions: boolean
   objectArrayColumns: boolean
   maxDepth: number
   /** 0 = unlimited, like the other limits. */
@@ -52,6 +59,7 @@ interface Ctx {
 interface Line {
   number: number
   depth: number
+  column: number
   content: string
   /** A blank line appeared between the previous content line and this one. */
   blankBefore: boolean
@@ -95,12 +103,6 @@ class LineClassifier {
     if (raw.endsWith('\r')) raw = raw.slice(0, -1)
     // Trailing spaces are not part of the line's content (§12).
     raw = raw.replace(/ +$/, '')
-    // Blank means empty once trailing spaces are gone: only U+0020 is trimmed
-    // (§12), so a line holding NBSP, U+3000 or a tab still carries content.
-    if (raw === '') {
-      if (this.blankPending === 0) this.blankPending = this.number
-      return undefined
-    }
     if (isCommentLine(raw)) return undefined
     let i = 0
     let tabs = 0
@@ -113,6 +115,12 @@ class LineClassifier {
         spaces++
       }
       i++
+    }
+    // In tolerant mode a line of only spaces and tabs is blank (§14.4).
+    // Strict mode has already rejected any tab in the indentation.
+    if (i === raw.length) {
+      if (this.blankPending === 0) this.blankPending = this.number
+      return undefined
     }
     let depth: number
     if (spaces % this.ctx.indentSize === 0) {
@@ -128,6 +136,7 @@ class LineClassifier {
     const line = {
       number: this.number,
       depth,
+      column: i + 1,
       content: raw.slice(i),
       blankBefore: this.blankPending !== 0,
       blankLine: this.blankPending,
@@ -174,23 +183,20 @@ interface Header {
 
 const LENGTH_RE = /^(0|[1-9]\d*)$/
 
-/**
- * Parses one line's content as a header. Returns the header, `null` when the
- * content is not header-shaped at all, and throws on a malformed header —
- * callers decide the non-strict fall-through to key-value parsing (§6, §14.2).
- */
-function parseHeader(content: string, line: number): Header | null {
-  const bracket = findUnquoted(content, '[', line)
+/** §5.2 classifies headers by the first unquoted bracket and colon.
+ * Once recognized, a malformed header is an error in either mode. */
+function parseHeader(content: string, line: number, extensions: boolean): Header | null {
+  const bracket = findUnquoted(content, '[')
   if (bracket === -1) return null
-  const colon = findUnquoted(content, ':', line)
-  if (colon !== -1 && colon < bracket) return null
+  const colon = findUnquoted(content, ':')
+  if (colon === -1 || colon < bracket) return null
 
   const keyText = content.slice(0, bracket)
-  if (keyText !== '' && /\s$/.test(keyText)) {
+  if (/[ \t]$/.test(keyText)) {
     throw toonError(line, 'whitespace between key and bracket segment')
   }
   const close = content.indexOf(']', bracket)
-  if (close === -1) return null
+  if (close === -1) throw toonError(line, 'unterminated bracket segment')
 
   let segment = content.slice(bracket + 1, close)
   let keyed = false
@@ -216,7 +222,7 @@ function parseHeader(content: string, line: number): Header | null {
   let fields: FieldNode[] | undefined
   if (rest.startsWith('{')) {
     const endBrace = matchBrace(rest, line)
-    fields = parseHeaderFieldList(rest.slice(1, endBrace), delimiter, line)
+    fields = parseFieldList(rest.slice(1, endBrace), delimiter, line, extensions)
     rest = rest.slice(endBrace + 1)
   }
   if (keyed && fields === undefined) {
@@ -227,7 +233,7 @@ function parseHeader(content: string, line: number): Header | null {
   if ((fields !== undefined || keyed) && inlineContent !== '') {
     throw toonError(line, 'unexpected content after fields-bearing header colon')
   }
-  const key = keyText === '' ? undefined : (parseKey(keyText, line)[0] as string)
+  const key = keyText === '' ? undefined : decodeKey(keyText, line)
   return {
     key,
     length,
@@ -259,35 +265,21 @@ function matchBrace(text: string, line: number): number {
   throw toonError(line, 'malformed tabular header fields')
 }
 
-function parseHeaderFieldList(text: string, activeDelimiter: string, line: number): FieldNode[] {
-  // A comma inside a quoted field name (`"a,b"`) is content, not a separator.
-  if (
-    activeDelimiter !== ',' && findUnquoted(text, ',', line) !== -1 &&
-    (text.includes('[') || text.includes('{'))
-  ) {
-    return parseFieldList(text, ',', activeDelimiter, line)
-  }
-  try {
-    return parseFieldList(text, activeDelimiter, activeDelimiter, line)
-  } catch (error) {
-    if (activeDelimiter === ',') throw error
-    return parseFieldList(text, ',', activeDelimiter, line)
-  }
-}
-
 function parseFieldList(
   text: string,
-  delimiter: string,
   activeDelimiter: string,
   line: number,
+  extensions: boolean,
+  parentDelimiter?: string,
 ): FieldNode[] {
+  let delimiter = parentDelimiter ?? activeDelimiter
   const entries: FieldNode[] = []
   let start = 0
   let braceDepth = 0
   let bracketDepth = 0
   let inQuotes = false
   const push = (chunk: string): void => {
-    entries.push(parseFieldEntry(chunk, delimiter, activeDelimiter, line))
+    entries.push(parseFieldEntry(chunk, delimiter, activeDelimiter, line, extensions))
   }
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]
@@ -299,14 +291,22 @@ function parseFieldList(
     if (ch === '"') inQuotes = true
     else if (ch === '{') braceDepth++
     else if (ch === '}') braceDepth--
-    else if (ch === '[') bracketDepth++
-    else if (ch === ']') bracketDepth--
-    else if (ch === delimiter && braceDepth === 0 && bracketDepth === 0) {
+    else if (extensions && ch === '[') bracketDepth++
+    else if (extensions && ch === ']') bracketDepth--
+    else if (braceDepth === 0 && bracketDepth === 0 && (ch === ',' || ch === '|' || ch === '\t')) {
+      // Older RedDB extension lists can use commas even with pipe or tab
+      // rows. Only the first top-level separator can select that spelling.
+      if (extensions && parentDelimiter === undefined && start === 0 && ch === ',') delimiter = ','
+      if (ch !== delimiter) throw toonError(line, 'header delimiter mismatch')
       push(text.slice(start, i))
       start = i + 1
     }
   }
   push(text.slice(start))
+  if (parentDelimiter === undefined && delimiter !== activeDelimiter &&
+      !entries.some(f => f.children || f.listDelimiter !== undefined || f.fixedLength !== undefined)) {
+    throw toonError(line, 'header delimiter mismatch')
+  }
   return entries
 }
 
@@ -315,18 +315,22 @@ function parseFieldEntry(
   delimiter: string,
   activeDelimiter: string,
   line: number,
+  extensions: boolean,
 ): FieldNode {
   const trimmed = trimSpaces(chunk)
   if (trimmed === '') throw toonError(line, 'empty field entry in header')
-  const suffixStart = trimmed.startsWith('"') ? closingQuoteIndex(trimmed, line) + 1 : 0
-  const brace = trimmed.indexOf('{', suffixStart)
-  const bracket = trimmed.indexOf('[', suffixStart)
+  const brace = findUnquoted(trimmed, '{')
+  const bracket = extensions ? findUnquoted(trimmed, '[') : -1
   const marker = brace === -1 ? bracket : bracket === -1 ? brace : Math.min(brace, bracket)
   if (marker === -1) {
-    return { name: parseKey(trimmed, line)[0] as string }
+    return { name: decodeKey(trimmed, line) }
   }
 
-  const name = parseKey(trimmed.slice(0, marker), line)[0] as string
+  if (marker === 0) throw toonError(line, 'missing field name before group')
+  if (/[ \t]/.test(trimmed[marker - 1])) {
+    throw toonError(line, 'whitespace between field name and group')
+  }
+  const name = decodeKey(trimmed.slice(0, marker), line)
   if (marker === bracket) {
     const close = trimmed.indexOf(']', bracket)
     if (close === -1 || close !== trimmed.length - 1) throw toonError(line, 'invalid array header')
@@ -354,21 +358,8 @@ function parseFieldEntry(
     // is malformed.
     throw toonError(line, delimiter === activeDelimiter ? 'empty field entry in header' : 'invalid array header')
   }
-  const children = parseFieldList(
-    trimmed.slice(brace + 1, end),
-    delimiter,
-    activeDelimiter,
-    line,
-  )
+  const children = parseFieldList(trimmed.slice(brace + 1, end), activeDelimiter, line, extensions, delimiter)
   return { name, children }
-}
-
-function closingQuoteIndex(text: string, line: number): number {
-  for (let i = 1; i < text.length; i++) {
-    if (text[i] === '\\') i++
-    else if (text[i] === '"') return i
-  }
-  throw unterminatedString(line)
 }
 
 function countLeaves(fields: FieldNode[]): number {
@@ -391,37 +382,17 @@ function assertNoDuplicateFields(fields: FieldNode[], line: number, ctx: Ctx): v
 
 // #endregion
 
-/**
- * Splits on the active delimiter, quote-aware, preserving empty tokens and
- * trimming exactly U+0020 around each token (§11.2). Content that trims to
- * nothing is zero cells.
- */
-function splitCells(content: string, delimiter: string, line: number): string[] {
-  if (trimSpaces(content) === '') return []
-  const cells: string[] = []
-  let start = 0
-  let inQuotes = false
-  for (let i = 0; i < content.length; i++) {
-    const ch = content[i]
-    if (inQuotes) {
-      if (ch === '\\') i++
-      else if (ch === '"') inQuotes = false
-      continue
-    }
-    if (ch === '"') inQuotes = true
-    else if (ch === delimiter) {
-      cells.push(trimSpaces(content.slice(start, i)))
-      start = i + 1
-    }
-  }
-  cells.push(trimSpaces(content.slice(start)))
-  return cells
-}
-
 const NEED_LINE = Symbol('need line')
 const MAX_CLASSIFIED_LOOKAHEAD = 2
 type ParserOutput = ToonEvent | typeof NEED_LINE
 type ParserGenerator = Generator<ParserOutput, void, Line | undefined>
+
+function assertDepth(line: Line, expected: number): void {
+  if (line.depth !== expected) {
+    const reason = line.depth < expected ? 'invalid indentation' : 'over-indented line'
+    throw toonError(line.number, reason, { column: line.column })
+  }
+}
 
 class Reader {
   private readonly lines: Line[] = []
@@ -442,6 +413,15 @@ class Reader {
     return this.lines[offset]
   }
 
+  // §14.4: only the first content line may move a nested scope deeper.
+  // Keep the original minimum separately so an intermediate dedent is an error.
+  * contentDepth(minimum: number, ctx: Ctx): Generator<typeof NEED_LINE, number, Line | undefined> {
+    const first = yield* this.peek()
+    if (first === undefined || first.depth <= minimum) return minimum
+    if (ctx.strict) assertDepth(first, minimum)
+    return first.depth
+  }
+
   * take(ctx: Ctx): Generator<typeof NEED_LINE, Line, Line | undefined> {
     const line = yield* this.peek()
     if (line === undefined) throw new Error('decoder attempted to read past end of input')
@@ -456,32 +436,20 @@ class Reader {
   lastNumber(fallback: number): number {
     return this.previous === undefined ? fallback : this.previous.number
   }
-
-  stop(): void {
-    this.lines.length = 0
-    this.ended = true
-  }
-}
-
-function isKeyValueContent(content: string, line: number): boolean {
-  return findUnquoted(content, ':', line) !== -1
 }
 
 /** §7.4: decoders accept any token as a key; quoted keys unescape per §7.1. */
 function decodeKey(token: string, line: number): string {
-  try {
-    return parseKey(token, line)[0] as string
-  } catch (error) {
-    if (token.startsWith('"')) throw error
-    return token
-  }
+  return token.startsWith('"') ? parseQuotedString(token, line) : token
 }
 
 function decodeContext(options?: DecodeStreamOptions): Ctx {
+  const extensions = resolveProfile(options?.profile) === 'reddb'
   return {
-    indentSize: options?.indentSize ?? options?.indent ?? 2,
+    extensions,
+    indentSize: resolveIndentSize(options),
     strict: options?.strict ?? true,
-    objectArrayColumns: options?.objectArrayColumns ?? true,
+    objectArrayColumns: extensions && (options?.objectArrayColumns ?? true),
     maxDepth: resolveLimit(options?.maxDepth ?? DEFAULT_MAX_DEPTH),
     maxInputBytes: resolveLimit(options?.maxInputBytes ?? 0),
     maxArrayLength: resolveLimit(options?.maxArrayLength ?? 0),
@@ -528,7 +496,7 @@ function* parseEvents(ctx: Ctx): ParserGenerator {
     return
   }
   if (first.depth !== 0) {
-    throw toonError(first.number, 'invalid indentation', { column: first.depth * ctx.indentSize + 1 })
+    throw toonError(first.number, 'invalid indentation', { column: first.column })
   }
   // Fill the sole lookahead slot before root events so lexical/indentation
   // failures on the next content line retain their fail-before-event ordering.
@@ -539,36 +507,29 @@ function* parseEvents(ctx: Ctx): ParserGenerator {
     yield* reader.take(ctx)
     yield { type: 'startArray', length: 0, line: first.number }
     yield { type: 'endArray', line: first.number }
-    yield* expectEndOfDocument(reader, ctx)
+    yield* expectEndOfDocument(reader)
     return
   }
 
-  let header: Header | null = null
-  let headerFailed = false
-  try {
-    header = parseHeader(first.content, first.number)
-  } catch (error) {
-    if (ctx.strict) throw error
-    headerFailed = true
-  }
-  if (header !== null && header !== undefined) {
+  const header = parseHeader(first.content, first.number, ctx.extensions)
+  if (header !== null) {
     assertHeaderDepth(header.fields, first.number, ctx)
     assertHeaderLimits(header, first.number, ctx)
   }
 
-  if (header !== null && header !== undefined && !headerFailed && header.key === undefined) {
+  if (header !== null && header.key === undefined) {
     yield* reader.take(ctx)
     if (header.keyed) {
       yield* emitKeyedObject(reader, first, header, ctx)
     } else {
       yield* emitArray(reader, first, header, ctx)
     }
-    yield* expectEndOfDocument(reader, ctx)
+    yield* expectEndOfDocument(reader)
     return
   }
 
   if (
-    (header === null || headerFailed) &&
+    header === null &&
     !isKeyValueContent(first.content, first.number) &&
     (yield* reader.peek(1)) === undefined
   ) {
@@ -582,26 +543,27 @@ function* parseEvents(ctx: Ctx): ParserGenerator {
   }
 
   yield* emitObject(reader, 0, first.number, ctx)
-  yield* expectEndOfDocument(reader, ctx)
+  yield* expectEndOfDocument(reader)
 }
 
-function* expectEndOfDocument(reader: Reader, ctx: Ctx): ParserGenerator {
+// Even in tolerant mode, returning success here would discard the unread tail.
+function* expectEndOfDocument(reader: Reader): ParserGenerator {
   const trailing = yield* reader.peek()
-  if (trailing !== undefined && ctx.strict) {
+  if (trailing !== undefined) {
     throw toonError(trailing.number, 'expected end of document')
   }
-  reader.stop()
 }
 
 // #region Objects (§8)
 
-function* emitObject(reader: Reader, depth: number, startLine: number, ctx: Ctx): ParserGenerator {
+function* emitObject(reader: Reader, minimum: number, startLine: number, ctx: Ctx): ParserGenerator {
+  const depth = minimum === 0 ? 0 : yield* reader.contentDepth(minimum, ctx)
   yield { type: 'startObject', line: startLine }
   const seen = new Set<string>()
   while (true) {
     const line = yield* reader.peek()
-    if (line === undefined || line.depth < depth) break
-    if (line.depth > depth) throw toonError(line.number, 'over-indented line', { column: line.depth * ctx.indentSize + 1 })
+    if (line === undefined || line.depth < minimum) break
+    assertDepth(line, depth)
     yield* reader.take(ctx)
     yield* emitEntry(reader, line, line.content, depth, ctx, seen)
   }
@@ -617,35 +579,24 @@ function* emitEntry(
   ctx: Ctx,
   seen: Set<string>,
 ): ParserGenerator {
-  let header: Header | null = null
-  try {
-    header = parseHeader(content, line.number)
-  } catch (error) {
-    if (ctx.strict) throw error
-    header = null
-  }
-
-  if (header !== null && header !== undefined) {
+  const header = parseHeader(content, line.number, ctx.extensions)
+  if (header !== null) {
     assertHeaderDepth(header.fields, line.number, ctx)
     assertHeaderLimits(header, line.number, ctx)
     if (header.key === undefined) {
-      if (ctx.strict) {
-        throw toonError(line.number, 'keyless header is only valid at the root or as a list item')
-      }
-      header = null
-    } else {
-      recordKey(seen, header.key, line.number, ctx)
-      yield { type: 'key', key: header.key, line: line.number }
-      if (header.keyed) {
-        yield* emitKeyedObject(reader, { ...line, depth }, header, ctx)
-      } else {
-        yield* emitArray(reader, { ...line, depth }, header, ctx)
-      }
-      return
+      throw toonError(line.number, 'keyless header is only valid at the root or as a list item')
     }
+    recordKey(seen, header.key, line.number, ctx)
+    yield { type: 'key', key: header.key, line: line.number }
+    if (header.keyed) {
+      yield* emitKeyedObject(reader, { ...line, depth }, header, ctx)
+    } else {
+      yield* emitArray(reader, { ...line, depth }, header, ctx)
+    }
+    return
   }
 
-  const colon = findUnquoted(content, ':', line.number)
+  const colon = findUnquoted(content, ':')
   if (colon === -1) throw toonError(line.number, 'missing colon after key')
   const key = decodeKey(trimSpaces(content.slice(0, colon)), line.number)
   const rest = trimSpaces(content.slice(colon + 1))
@@ -655,7 +606,6 @@ function* emitEntry(
   if (rest === '') {
     const child = yield* reader.peek()
     if (child !== undefined && child.depth > depth) {
-      if (child.depth !== depth + 1) throw toonError(child.number, 'over-indented line', { column: child.depth * ctx.indentSize + 1 })
       yield* emitObject(reader, depth + 1, child.number, ctx)
     } else {
       yield { type: 'startObject', line: line.number }
@@ -695,10 +645,12 @@ function* emitArray(reader: Reader, header: Line, info: Header, ctx: Ctx): Parse
       if (!ctx.objectArrayColumns && hasFixedField(info.fields)) {
         throw toonError(header.number, 'invalid array header')
       }
+      const rowDepth = yield* reader.contentDepth(header.depth + 1, ctx)
       const lines: ExtensionLine[] = []
       while (true) {
         const line = yield* reader.peek()
         if (line === undefined || line.depth <= header.depth) break
+        if (line.depth < rowDepth) throw toonError(line.number, 'invalid indentation', { column: line.column })
         lines.push(yield* reader.take(ctx))
       }
       yield* emitExtensionRows(
@@ -706,7 +658,7 @@ function* emitArray(reader: Reader, header: Line, info: Header, ctx: Ctx): Parse
         lines,
         info.length,
         info.delimiter,
-        header.depth + 1,
+        rowDepth,
         header.number,
         ctx,
       )
@@ -718,8 +670,8 @@ function* emitArray(reader: Reader, header: Line, info: Header, ctx: Ctx): Parse
   }
 
   if (info.inline !== undefined) {
-    const values = splitCells(info.inline, info.delimiter, header.number)
-    assertCount(values.length, info.length, header.number, 'inline-form values', ctx)
+    const values = splitCells(info.inline, info.delimiter)
+    if (ctx.strict) assertCount(values.length, info.length, header.number, 'inline-form values')
     for (const value of values) {
       yield { type: 'primitive', value: parseScalar(value, header.number), line: header.number }
     }
@@ -727,12 +679,13 @@ function* emitArray(reader: Reader, header: Line, info: Header, ctx: Ctx): Parse
     return
   }
 
-  // List form: items at depth +1, each `- …` or the bare `-` (§9.4, §10).
+  // Only at the list's item depth does a leading hyphen introduce an item.
+  const itemDepth = yield* reader.contentDepth(header.depth + 1, ctx)
   let items = 0
   while (true) {
     const line = yield* reader.peek()
     if (line === undefined || line.depth <= header.depth) break
-    if (line.depth !== header.depth + 1) throw toonError(line.number, 'over-indented line', { column: line.depth * ctx.indentSize + 1 })
+    assertDepth(line, itemDepth)
     if (!line.content.startsWith('- ') && line.content !== '-') break
     yield* reader.take(ctx)
     if (items === 0) reader.spanActive++
@@ -778,34 +731,20 @@ function* emitListItem(reader: Reader, line: Line, ctx: Ctx): ParserGenerator {
     return
   }
 
-  let header: Header | null = null
-  try {
-    header = parseHeader(trimmed, line.number)
-  } catch (error) {
-    if (ctx.strict) throw error
-    header = null
-  }
-
-  if (header !== null && header !== undefined) assertHeaderLimits(header, line.number, ctx)
-  if (header !== null && header !== undefined && header.key === undefined) {
+  const header = parseHeader(trimmed, line.number, ctx.extensions)
+  if (header !== null) assertHeaderLimits(header, line.number, ctx)
+  if (header !== null && header.key === undefined) {
     assertHeaderDepth(header.fields, line.number, ctx)
     // A keyless non-keyed, non-fields header on a hyphen line is the item
     // itself; a fields-bearing or keyed one is only valid at the root (§6, §10).
     if (header.keyed || header.fields !== undefined) {
-      if (ctx.strict) {
-        throw toonError(line.number, 'keyless fields-bearing header is only valid at the root')
-      }
-      yield { type: 'primitive', value: parseScalar(trimmed, line.number), line: line.number }
-      return
+      throw toonError(line.number, 'keyless fields-bearing header is only valid at the root')
     }
     yield* emitArray(reader, line, header, ctx)
     return
   }
 
-  if (
-    (header !== null && header !== undefined && header.key !== undefined) ||
-    isKeyValueContent(trimmed, line.number)
-  ) {
+  if (header !== null || isKeyValueContent(trimmed, line.number)) {
     // Object as list item: the first field stands at depth d+1 (§10).
     yield { type: 'startObject', line: line.number }
     const seen = new Set<string>()
@@ -813,7 +752,7 @@ function* emitListItem(reader: Reader, line: Line, ctx: Ctx): ParserGenerator {
     while (true) {
       const next = yield* reader.peek()
       if (next === undefined || next.depth !== line.depth + 1) break
-      if (next.content.startsWith('- ') || next.content === '-') break
+      // At field depth a leading hyphen belongs to the key (§5.2).
       yield* reader.take(ctx)
       yield* emitEntry(reader, next, next.content, line.depth + 1, ctx, seen)
     }
@@ -831,18 +770,18 @@ function* emitListItem(reader: Reader, line: Line, ctx: Ctx): ParserGenerator {
 function* emitTabularRows(reader: Reader, header: Line, info: Header, ctx: Ctx): ParserGenerator {
   const fields = info.fields as FieldNode[]
   const leafCount = countLeaves(fields)
-  const rowDepth = header.depth + 1
+  const rowDepth = yield* reader.contentDepth(header.depth + 1, ctx)
   let rows = 0
   while (true) {
     const line = yield* reader.peek()
     if (line === undefined || line.depth <= header.depth) break
-    if (line.depth !== rowDepth) throw toonError(line.number, 'over-indented line', { column: line.depth * ctx.indentSize + 1 })
-    if (!isRowLine(line.content, info.delimiter, line.number)) break
+    assertDepth(line, rowDepth)
+    if (!isTabularRow(line.content, info.delimiter)) break
     yield* reader.take(ctx)
     if (rows === 0) reader.spanActive++
     rows++
-    const cells = splitCells(line.content, info.delimiter, line.number)
-    assertCount(cells.length, leafCount, line.number, 'row cells', ctx)
+    const cells = splitCells(line.content, info.delimiter)
+    assertCount(cells.length, leafCount, line.number, 'row cells')
     yield* emitRowObject(fields, cells, { next: 0 }, line.number)
   }
   if (rows > 0) reader.spanActive--
@@ -851,15 +790,6 @@ function* emitTabularRows(reader: Reader, header: Line, info: Header, ctx: Ctx):
     throw toonError(endLine, `expected ${info.length} tabular rows, but got ${rows}`)
   }
   yield { type: 'endArray', line: endLine }
-}
-
-/** Row/key-value disambiguation at row depth (§9.3). */
-function isRowLine(content: string, delimiter: string, line: number): boolean {
-  const colon = findUnquoted(content, ':', line)
-  if (colon === -1) return true
-  const delim = findUnquoted(content, delimiter, line)
-  if (delim === -1) return false
-  return delim < colon
 }
 
 function* emitRowObject(
@@ -872,7 +802,7 @@ function* emitRowObject(
   for (const field of fields) {
     yield { type: 'key', key: field.name, line }
     if (field.children === undefined) {
-      const cell = cells[cursor.next++] ?? ''
+      const cell = cells[cursor.next++]
       yield { type: 'primitive', value: parseScalar(cell, line), line }
     } else {
       yield* emitRowObject(field.children, cells, cursor, line)
@@ -889,28 +819,24 @@ function* emitKeyedObject(reader: Reader, header: Line, info: Header, ctx: Ctx):
   const fields = info.fields as FieldNode[]
   assertNoDuplicateFields(fields, header.number, ctx)
   const leafCount = countLeaves(fields)
-  const entryDepth = header.depth + 1
   yield { type: 'startObject', line: header.number }
+  const entryDepth = yield* reader.contentDepth(header.depth + 1, ctx)
   const seen = new Set<string>()
   let rows = 0
   while (true) {
     const line = yield* reader.peek()
     if (line === undefined || line.depth <= header.depth) break
-    if (line.depth !== entryDepth) throw toonError(line.number, 'over-indented line', { column: line.depth * ctx.indentSize + 1 })
-    const colon = findUnquoted(line.content, ':', line.number)
-    if (colon === -1) {
-      if (ctx.strict) throw toonError(line.number, 'expected a keyed entry row')
-      yield* reader.take(ctx)
-      continue
-    }
+    assertDepth(line, entryDepth)
+    const colon = findUnquoted(line.content, ':')
+    if (colon === -1) throw toonError(line.number, 'expected a keyed entry row')
     yield* reader.take(ctx)
     if (rows === 0) reader.spanActive++
     rows++
     const key = decodeKey(trimSpaces(line.content.slice(0, colon)), line.number)
     recordKey(seen, key, line.number, ctx)
     yield { type: 'key', key, line: line.number }
-    const cells = splitCells(line.content.slice(colon + 1), info.delimiter, line.number)
-    assertCount(cells.length, leafCount, line.number, 'entry row cells', ctx)
+    const cells = splitCells(line.content.slice(colon + 1), info.delimiter)
+    assertCount(cells.length, leafCount, line.number, 'entry row cells')
     yield* emitRowObject(fields, cells, { next: 0 }, line.number)
   }
   if (rows > 0) reader.spanActive--
@@ -923,8 +849,9 @@ function* emitKeyedObject(reader: Reader, header: Line, info: Header, ctx: Ctx):
 
 // #endregion
 
-function assertCount(got: number, expected: number, line: number, what: string, ctx: Ctx): void {
-  if (ctx.strict && got !== expected) {
+// §14.4 makes declared lengths advisory in tolerant mode. Row widths stay exact.
+function assertCount(got: number, expected: number, line: number, what: string): void {
+  if (got !== expected) {
     throw toonError(line, `expected ${expected} ${what}, but got ${got}`)
   }
 }

@@ -4,10 +4,12 @@
 
 fn parse_stream_field_list(
     text: &str,
-    delimiter: char,
     active_delimiter: char,
     line: usize,
+    extensions: bool,
+    parent_delimiter: Option<char>,
 ) -> Result<Vec<StreamFieldNode>, ParseError> {
+    let mut delimiter = parent_delimiter.unwrap_or(active_delimiter);
     let mut entries = Vec::new();
     let mut start = 0usize;
     let mut depth = 0i32;
@@ -31,14 +33,23 @@ fn parse_stream_field_list(
             '"' => in_quotes = true,
             '{' => depth += 1,
             '}' => depth -= 1,
-            '[' => bracket_depth += 1,
-            ']' => bracket_depth -= 1,
-            c if c == delimiter && depth == 0 && bracket_depth == 0 => {
+            '[' if extensions => bracket_depth += 1,
+            ']' if extensions => bracket_depth -= 1,
+            ',' | '|' | '\t' if depth == 0 && bracket_depth == 0 => {
+                // Older RedDB extensions can declare comma-separated fields
+                // over pipe or tab rows. Nested groups inherit that choice.
+                if extensions && parent_delimiter.is_none() && start == 0 && ch == ',' {
+                    delimiter = ',';
+                }
+                if ch != delimiter {
+                    return Err(stream_error(line, "header delimiter mismatch"));
+                }
                 entries.push(parse_stream_field_entry(
                     &text[start..i],
                     delimiter,
                     active_delimiter,
                     line,
+                    extensions,
                 )?);
                 start = i + ch.len_utf8();
             }
@@ -50,7 +61,11 @@ fn parse_stream_field_list(
         delimiter,
         active_delimiter,
         line,
+        extensions,
     )?);
+    if parent_delimiter.is_none() && delimiter != active_delimiter && !has_complex_stream_fields(&entries) {
+        return Err(stream_error(line, "header delimiter mismatch"));
+    }
     Ok(entries)
 }
 
@@ -59,31 +74,35 @@ fn parse_stream_field_entry(
     delimiter: char,
     active_delimiter: char,
     line: usize,
+    extensions: bool,
 ) -> Result<StreamFieldNode, ParseError> {
     let trimmed = trim_u0020(chunk);
     if trimmed.is_empty() {
         return Err(stream_error(line, "empty field entry in header"));
     }
-    let marker_start = if trimmed.starts_with('"') {
-        let closing = stream_closing_quote(trimmed, line)?;
-        trimmed[closing..]
-            .find(['{', '['])
-            .map(|offset| closing + offset)
-    } else {
-        trimmed.find(['{', '['])
+    let bracket = if extensions { find_unquoted(trimmed, '[') } else { None };
+    let marker_start = match (find_unquoted(trimmed, '{'), bracket) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (brace, bracket) => brace.or(bracket),
     };
     let marker_start = match marker_start {
         Some(index) => index,
         None => {
             return Ok(StreamFieldNode {
-                name: parse_key(trimmed, line)?.0,
+                name: decode_stream_key(trimmed, line)?,
                 children: None,
                 list_delimiter: None,
                 fixed_len: None,
             });
         }
     };
-    let name = parse_key(&trimmed[..marker_start], line)?.0;
+    if marker_start == 0 {
+        return Err(stream_error(line, "missing field name before group"));
+    }
+    if trimmed[..marker_start].ends_with([' ', '\t']) {
+        return Err(stream_error(line, "whitespace between field name and group"));
+    }
+    let name = decode_stream_key(&trimmed[..marker_start], line)?;
     if trimmed.as_bytes()[marker_start] == b'[' {
         if !trimmed.ends_with(']') {
             return Err(stream_error(line, "invalid array header"));
@@ -126,9 +145,10 @@ fn parse_stream_field_entry(
     }
     let children = parse_stream_field_list(
         &trimmed[marker_start + 1..end],
-        delimiter,
         active_delimiter,
         line,
+        extensions,
+        Some(delimiter),
     )?;
     if children.is_empty() {
         return Err(stream_error(line, "empty field entry in header"));
@@ -278,11 +298,11 @@ fn validate_stream_rows_with_kind(
         let line = lines.get(index)?;
         if line.depth != row_depth
             || (line.blank_before && ctx.strict)
-            || !is_stream_row(&line.content, delimiter, line.number).ok()?
+            || !is_stream_row(&line.content, delimiter)
         {
             return None;
         }
-        let cells = split_delimited(&line.content, delimiter, line.number).ok()?;
+        let cells = split_stream_cells(&line.content, delimiter);
         let result = validate_stream_row_with_kind(
             fields,
             child_table_fields,
@@ -315,7 +335,7 @@ fn validate_stream_rows_with_kind(
 fn validate_stream_row_with_kind(
     fields: &[StreamFieldNode],
     child_table_fields: &[bool],
-    cells: &[String],
+    cells: &[&str],
     delimiter: char,
     lines: &[StreamLine],
     start_index: usize,
@@ -402,32 +422,42 @@ fn emit_complex_tabular_rows<R: BufRead, S: EventSink>(
     if !ctx.object_array_columns && has_fixed_stream_fields(fields) {
         return Err(stream_error(header.number, "invalid array header"));
     }
+    let row_depth = reader.content_depth(header.depth + 1, ctx)?;
     let mut lines = Vec::new();
     reader.span_active += 1;
     while let Some(line) = reader.peek(ctx)? {
         if line.depth <= header.depth {
             break;
         }
+        if line.depth < row_depth {
+            return Err(stream_error(line.number, "invalid indentation").with_column(line.column));
+        }
         lines.push(reader.take(ctx)?);
     }
     reader.span_active -= 1;
 
+    // Child-table inference needs a finite outer row count. Only count
+    // buffered rows at this depth, excluding any nested child tables.
+    let len = info.length.exact().unwrap_or_else(|| {
+        lines.iter().filter(|line| line.depth == row_depth).count()
+    });
     let mut index = 0;
     let end_line = emit_stream_structured_rows(
-        info.length,
+        len,
         fields,
         info.delimiter,
         &lines,
         &mut index,
-        header.depth + 1,
+        row_depth,
         ctx,
         out,
         true,
         header.number,
     )?;
-    if index != lines.len() && ctx.strict {
+    if index != lines.len() && (ctx.strict || info.length == DeclaredLength::Overflow) {
         return Err(structured_stream_length_error(&lines, index, header.number));
     }
+    check_stream_count(ctx, end_line, info.length, len, "tabular rows", "rows")?;
     out.emit(ToonEvent::EndArray { line: end_line })?;
     Ok(())
 }
@@ -456,13 +486,13 @@ fn emit_stream_structured_rows<S: EventSink>(
         let Some(line) = lines.get(*index) else {
             break;
         };
-        if line.depth != row_depth || !is_stream_row(&line.content, delimiter, line.number)? {
+        if line.depth != row_depth || !is_stream_row(&line.content, delimiter) {
             break;
         }
         if line.blank_before && ctx.strict {
             return Err(stream_error(line.blank_line, "blank line inside a header span"));
         }
-        let cells = split_delimited(&line.content, delimiter, line.number)?;
+        let cells = split_stream_cells(&line.content, delimiter);
         let mut state = StreamStructuredState {
             cell_index: 0,
             next_index: *index + 1,
@@ -503,7 +533,7 @@ fn emit_stream_structured_rows<S: EventSink>(
 #[allow(clippy::too_many_arguments)]
 fn emit_stream_structured_row<S: EventSink>(
     fields: &[StreamFieldNode],
-    cells: &[String],
+    cells: &[&str],
     line: usize,
     lines: &[StreamLine],
     state: &mut StreamStructuredState,
@@ -563,7 +593,7 @@ fn emit_stream_structured_field<S: EventSink>(
     field: &StreamFieldNode,
     remaining_fields: &[StreamFieldNode],
     known_child_table: Option<bool>,
-    cells: &[String],
+    cells: &[&str],
     line: usize,
     lines: &[StreamLine],
     state: &mut StreamStructuredState,
@@ -666,14 +696,14 @@ fn emit_stream_structured_field<S: EventSink>(
         .ok_or_else(|| structured_stream_row_error(line))?;
     state.cell_index += 1;
     if let Some(list_delimiter) = field.list_delimiter {
-        let values = split_delimited(cell, list_delimiter, line)?;
+        let values = split_stream_cells(cell, list_delimiter);
         out.emit(ToonEvent::StartArray {
             length: values.len(),
             line,
         })?;
         for value in values {
             out.emit(ToonEvent::Primitive {
-                value: parse_scalar(&value, line)?,
+                value: parse_scalar(value, line)?,
                 line,
             })?;
         }

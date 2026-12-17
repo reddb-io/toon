@@ -1,6 +1,6 @@
 /** Event emitters for the reddb array-column extensions. */
 import { toonError } from '../errors.js';
-import { findUnquoted, parseScalar, splitDelimited } from '../lexical.js';
+import { isTabularRow, parseScalar, splitCells } from '../lexical.js';
 /** Decode a buffered tabular span and expose only JSON-semantic events. */
 export function* emitExtensionRows(fields, lines, length, delimiter, rowDepth, headerLine, options) {
     const cursor = { index: 0 };
@@ -17,9 +17,9 @@ function* emitStructuredRows(length, fields, delimiter, lines, cursor, rowDepth,
             throw toonError(line.number, 'invalid indentation');
         if (line.blankBefore && options.strict)
             throw toonError(line.blankLine, 'blank line inside array');
-        if (!isTabularRow(line.content, delimiter, line.number))
+        if (!isTabularRow(line.content, delimiter))
             break;
-        const cells = splitDelimited(line.content, delimiter, line.number);
+        const cells = splitCells(line.content, delimiter);
         const state = {
             cellIndex: 0,
             nextIndex: cursor.index + 1,
@@ -42,7 +42,7 @@ function* emitStructuredRows(length, fields, delimiter, lines, cursor, rowDepth,
     if (rows !== length)
         throw lengthMismatch(lines, cursor.index, fallbackLine);
     const next = lines[cursor.index];
-    if (next !== undefined && next.depth >= rowDepth && isTabularRow(next.content, delimiter, next.number)) {
+    if (next !== undefined && next.depth >= rowDepth && isTabularRow(next.content, delimiter)) {
         throw toonError(next.number, 'array length mismatch');
     }
 }
@@ -60,7 +60,7 @@ function* emitStructuredField(field, remainingFields, cells, line, lines, state,
     }
     if (field.listDelimiter !== undefined) {
         const cell = takeCell(cells, state, line.number);
-        const values = splitDelimited(cell, field.listDelimiter, line.number);
+        const values = splitCells(cell, field.listDelimiter);
         yield { type: 'startArray', length: values.length, line: line.number };
         for (const value of values) {
             yield { type: 'primitive', value: parseScalar(value, line.number), line: line.number };
@@ -147,16 +147,16 @@ function validateRows(length, fields, childTableFields, delimiter, lines, startI
             const line = lines[index];
             if (line === undefined || line.depth !== rowDepth ||
                 (line.blankBefore && options.strict) ||
-                !isTabularRow(line.content, delimiter, line.number))
+                !isTabularRow(line.content, delimiter))
                 return undefined;
-            const result = validateRow(fields, childTableFields, splitDelimited(line.content, delimiter, line.number), delimiter, lines, index + 1, rowDepth + 1, options);
+            const result = validateRow(fields, childTableFields, splitCells(line.content, delimiter), delimiter, lines, index + 1, rowDepth + 1, options);
             if (result === undefined || lines[result.nextIndex]?.depth > rowDepth)
                 return undefined;
             index = result.nextIndex;
             consumed += result.consumed;
         }
         const next = lines[index];
-        if (next !== undefined && next.depth >= rowDepth && isTabularRow(next.content, delimiter, next.number)) {
+        if (next !== undefined && next.depth >= rowDepth && isTabularRow(next.content, delimiter)) {
             return undefined;
         }
     }
@@ -215,13 +215,6 @@ function fieldWidth(field) {
 }
 function minimumRowWidth(fields) {
     return fields.reduce((total, field) => total + (field.children === undefined ? fieldWidth(field) : 1), 0);
-}
-function isTabularRow(content, delimiter, line) {
-    const colon = findUnquoted(content, ':', line);
-    if (colon === -1)
-        return true;
-    const delimiterIndex = findUnquoted(content, delimiter, line);
-    return delimiterIndex !== -1 && delimiterIndex < colon;
 }
 function lengthMismatch(lines, index, fallbackLine) {
     return toonError(lines[index]?.number ?? lines[lines.length - 1]?.number ?? fallbackLine, 'array length mismatch');

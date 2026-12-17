@@ -1,0 +1,41 @@
+[
+  {
+    "name": "nonstrict-tabular-extra-cell",
+    "input": "items[1]{a}:\n  1,2",
+    "strict": false,
+    "events": [
+      { "type": "startObject", "line": 1 },
+      { "type": "key", "key": "items", "line": 1 },
+      { "type": "startArray", "length": 1, "line": 1 }
+    ],
+    "error": { "line": 2 }
+  },
+  {
+    "name": "nonstrict-keyed-missing-separator",
+    "input": "u[2:]{x}:\n  a: 1\n  boom",
+    "strict": false,
+    "events": [
+      { "type": "startObject", "line": 1 },
+      { "type": "key", "key": "u", "line": 1 },
+      { "type": "startObject", "line": 1 },
+      { "type": "key", "key": "a", "line": 2 },
+      { "type": "startObject", "line": 2 },
+      { "type": "key", "key": "x", "line": 2 },
+      { "type": "primitive", "value": 1, "line": 2 },
+      { "type": "endObject", "line": 2 }
+    ],
+    "error": { "line": 3 }
+  },
+  {
+    "name": "nonstrict-keyed-missing-cell",
+    "input": "m[1:]{a,b}:\n  k: 1",
+    "strict": false,
+    "events": [
+      { "type": "startObject", "line": 1 },
+      { "type": "key", "key": "m", "line": 1 },
+      { "type": "startObject", "line": 1 },
+      { "type": "key", "key": "k", "line": 2 }
+    ],
+    "error": { "line": 2 }
+  }
+]

@@ -468,7 +468,8 @@ fn rejects_the_strict_mode_error_checklist() {
         ("items[1][bar]: a", "expected colon after array header"),
         ("items[2]extra: a,b", "expected colon after array header"),
         ("items[2] : a,b", "expected colon after array header"),
-        ("items[2]{a,b}\n  1,2", "expected colon after array header"),
+        ("items[2]{a,b}\n  1,2", "missing colon after key"),
+        ("items[2\t: a", "unterminated bracket segment"),
         (
             "items[2]{a,b}: inline",
             "unexpected content after fields-bearing header colon",
@@ -497,7 +498,7 @@ fn rejects_the_strict_mode_error_checklist() {
         ("v: \"a\\", "unterminated string: missing closing quote"),
         ("\"unterminated", "unterminated string: missing closing quote"),
         ("v: \"a\" trailing", "invalid quoted string"),
-        ("v: mid\"quote", "unterminated string: missing closing quote"),
+        ("v: \"open", "unterminated string: missing closing quote"),
         ("v: \"a\nb\"", "unterminated string: missing closing quote"),
         ("\"a\"b: 1", "invalid quoted string"),
     ];
@@ -511,14 +512,10 @@ fn rejects_the_strict_mode_error_checklist() {
     }
 }
 
-/// Two shapes the removed pre-v4 parser rejected outright are ordinary keys to
-/// the canonical decoder: it only reads `[...]` as a header when the bracket
-/// closes, and it does not reserve the empty field name. Pinned here so the
-/// difference stays visible rather than merely absent from the checklist above.
-/// Token trimming removes U+0020 only (§12), so the tab stays in the key.
 #[test]
-fn the_canonical_decoder_reads_two_former_header_errors_as_plain_keys() {
-    assert_eq!(json_of("items[2\t: a"), json!({"items[2\t": "a"}));
+fn scalars_without_a_colon_and_empty_keys_are_distinct_from_headers() {
+    assert_eq!(json_of("items[2]"), json!("items[2]"));
+    assert_eq!(json_of("[1]:\n  - [0]"), json!(["[0]"]));
     assert_eq!(json_of(": 1"), json!({"": 1}));
 }
 
@@ -887,6 +884,91 @@ fn quoted_commas_in_nested_field_names_keep_the_active_delimiter() {
     }
 }
 
+#[test]
+fn oversized_counts_preserve_events_and_distinguish_the_native_boundary() {
+    use reddb_io_toon::{decode_iter_with_options, decode_with_options, ErrorKind, ToonEvent};
+
+    let max = usize::MAX;
+    let larger = (max as u128) + 1;
+    let wire = format!("[{larger}]: 1,2");
+    let tolerant = DecodeOptions {
+        strict: false,
+        ..DecodeOptions::default()
+    };
+    let events = decode_iter_with_options(&wire, &tolerant)
+        .collect::<Result<Vec<_>, _>>()
+        .expect("advisory count");
+    assert_eq!(events[0], ToonEvent::StartArray { length: max, line: 1 });
+    assert_eq!(events[3], ToonEvent::EndArray { line: 1 });
+    assert_eq!(reddb_io_toon::build_value_from_events(&events).to_json_value(), json!([1, 2]));
+
+    for strict in [false, true] {
+        for limit in [1, max] {
+            let options = DecodeOptions {
+                strict,
+                max_array_length: limit,
+                ..DecodeOptions::default()
+            };
+            let input = format!("outer:\n  m[{larger}:]{{v}}:\n    k: 1");
+            let error = decode_with_options(&input, &options).expect_err("above the configured limit");
+            assert_eq!(error.kind(), ErrorKind::InputLimit);
+            assert_eq!(error.limit(), Some(limit));
+            assert_eq!(error.line(), 2);
+            let mut iter = decode_iter_with_options(&wire, &options);
+            assert_eq!(iter.next().unwrap().unwrap_err().kind(), ErrorKind::InputLimit);
+            assert!(iter.next().is_none());
+        }
+    }
+    let exact = format!("[{max}]: 1");
+    let bounded = DecodeOptions { max_array_length: max, ..tolerant };
+    assert_eq!(decode_with_options(&exact, &bounded).unwrap().to_json_value(), json!([1]));
+    assert_eq!(reddb_io_toon::detect_truncation(&exact).declared, Some(max));
+}
+
+#[test]
+fn oversized_counts_use_normal_mismatch_and_truncation_reporting() {
+    use reddb_io_toon::{decode, detect_truncation, ErrorKind, TruncationKind};
+
+    let n = "9".repeat(4096);
+    for (wire, line, actual) in [
+        (format!("a[{n}]: 1"), 1, 1),
+        (format!("[{n}]:"), 1, 0),
+        (format!("[{n}]:\n  - a\n  - b"), 3, 2),
+        (format!("[{n}]{{x}}:\n  1"), 2, 1),
+        (format!("[{n}:]{{x}}:\n  k: 1"), 2, 1),
+        (format!("[{n}]{{p{{x,y}}}}:\n  1,2"), 2, 1),
+    ] {
+        let error = decode(&wire).expect_err("unmet declaration");
+        assert_eq!(error.kind(), ErrorKind::LengthMismatch);
+        assert_eq!(error.line(), line);
+        assert!(error.detail().contains(&format!("but got {actual}")));
+        let report = detect_truncation(&wire);
+        assert_eq!(report.kind, TruncationKind::ArrayLengthMismatch);
+        assert_eq!(report.line, Some(line));
+        assert_eq!(report.declared, None);
+        assert_eq!(report.actual, Some(actual));
+    }
+}
+
+#[test]
+fn oversized_counts_are_advisory_only_for_well_formed_headers() {
+    use reddb_io_toon::{decode_reader_with_options, decode_with_options, ErrorKind};
+
+    let n = "9".repeat(4096);
+    let options = DecodeOptions { strict: false, ..DecodeOptions::default() };
+    let wire = format!("a[{n}]{{p{{x,y}}}}:\n  1,2\n  3,4\nb[{n}]: 5");
+    let value = decode_reader_with_options(io::Cursor::new(wire.as_bytes()), &options).unwrap();
+    assert_eq!(
+        value.to_json_value(),
+        json!({"a":[{"p":{"x":1,"y":2}},{"p":{"x":3,"y":4}}],"b":[5]})
+    );
+    assert!(detect_truncation_with_options(&wire, &options).complete);
+    for bad in [format!("{n}x"), format!("0{n}"), format!("+{n}"), format!("-{n}")] {
+        let error = decode_with_options(&format!("a[{bad}]: 1"), &options).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Syntax);
+    }
+}
+
 /// Limits for untrusted input: total bytes, a declared array length, and the
 /// keys of one object or tabular field list. `0` leaves each unlimited.
 #[test]
@@ -923,6 +1005,25 @@ fn decode_limits_bound_bytes_declared_lengths_and_keys() {
 
 /// Errors carry a coarse kind shared with the TypeScript decoder and, for
 /// indentation, the column where the line went wrong.
+#[test]
+fn tolerant_scope_recovery_retains_source_positions_and_depth_limits() {
+    use reddb_io_toon::ErrorKind;
+
+    let options = DecodeOptions {
+        strict: false,
+        max_depth: 2,
+        ..DecodeOptions::default()
+    };
+    let gap = Value::parse_with_options("a:\n    x: 1\n\t \t\t\n\tb: 2", &options)
+        .expect_err("intermediate dedent");
+    assert_eq!(gap.kind(), ErrorKind::Indentation);
+    assert_eq!(gap.line(), 4);
+    assert_eq!(gap.column(), Some(2));
+    let limit = Value::parse_with_options("a:\n      x: 1", &options).expect_err("physical depth");
+    assert_eq!(limit.kind(), ErrorKind::DepthLimit);
+    assert_eq!(limit.line(), 2);
+}
+
 #[test]
 fn decode_errors_report_a_kind_and_an_indentation_column() {
     use reddb_io_toon::{decode, ErrorKind};

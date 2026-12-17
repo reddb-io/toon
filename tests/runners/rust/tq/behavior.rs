@@ -1,6 +1,7 @@
 //! CLI argument handling, diagnostics, and output modes.
 
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -177,10 +178,11 @@ fn reports_argument_and_input_errors() {
     assert_error(&[], SAMPLE, usage);
     assert_error(&["a", "b", "c"], SAMPLE, usage);
     // An unreadable input file.
+    let missing = "/nonexistent/tq-input.json";
     assert_error(
-        &["-p", "json", ".", "/nonexistent/tq-input.json"],
+        &["-p", "json", ".", missing],
         "",
-        "No such file or directory",
+        &std::fs::read(missing).unwrap_err().to_string(),
     );
     // Malformed input in either format.
     assert_error(&["-p", "json", "."], "{not json", "key must be a string");
@@ -189,43 +191,69 @@ fn reports_argument_and_input_errors() {
 }
 
 #[test]
-fn indent_uses_upstream_parse_int_and_zero_semantics() {
-    let input = r#"{"nested":{"value":1}}"#;
-
-    let zero = run_tq(&["-p", "json", "-o", "toon", "--indent", "0", "."], input);
-    assert_eq!(zero.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8(zero.stdout).expect("stdout is utf-8"),
-        "nested:\nvalue: 1\n"
-    );
-
-    let numeric_prefix = run_tq(
-        &["-p", "json", "-o", "toon", "--indent", "4spaces", "."],
+fn oversized_counts_use_observed_items_for_queries_and_output() {
+    let input = "a[99999999999999999999]: 1";
+    let output = run_tq(
+        &["-p", "toon", "--no-strict", "-o", "json", "-c", "."],
         input,
     );
-    assert_eq!(numeric_prefix.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8(numeric_prefix.stdout).expect("stdout is utf-8"),
-        "nested:\n    value: 1\n"
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
-
-    let fraction = run_tq(&["-p", "json", "-o", "toon", "--indent", "1.9", "."], input);
-    assert_eq!(fraction.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8(fraction.stdout).expect("stdout is utf-8"),
-        "nested:\n value: 1\n"
-    );
-
+    assert_eq!(output.stdout, b"{\"a\":[1]}\n");
+    let output = run_tq(&["--no-strict", "-o", "toon", "."], input);
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"a[1]: 1\n");
+    let rows = "r[99999999999999999999]{id}:\n  1\n  2";
+    let output = run_tq(&["--no-strict", "-o", "json", ".r | length"], rows);
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"2\n");
+    assert_error(&["--strict", "."], input, "but got 1");
     assert_error(
-        &["-p", "json", "-o", "toon", "--indent", "-1px", "."],
-        input,
-        "`--indent` expects a non-negative number",
+        &["--no-strict", "."],
+        "a[99999999999999999999x]: 1",
+        "invalid array length",
     );
-    assert_error(
-        &["-p", "json", "-o", "toon", "--indent", "nope", "."],
-        input,
-        "`--indent` expects a non-negative number",
+}
+
+#[test]
+fn indent_requires_a_positive_integer_for_toon_input_or_output() {
+    let json = r#"{"nested":{"value":1}}"#;
+    for (source, target, input) in [
+        ("json", "toon", json),
+        ("toon", "json", "nested:\n  value: 1"),
+    ] {
+        for flag in ["0", "4spaces", "1.9", "-1", "nope"] {
+            let args = ["-p", source, "-o", target, "--indent", flag, "."];
+            let output = run_tq(&args, input);
+            assert_eq!(output.status.code(), Some(1), "{args:?}");
+            assert!(output.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("`--indent`"));
+        }
+    }
+    let output = run_tq(&["-p", "json", "-o", "toon", "--indent", "4", "."], json);
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"nested:\n    value: 1\n");
+}
+
+#[test]
+fn compact_json_remains_available_without_zero_width_toon() {
+    for args in [
+        &["-p", "json", "--indent", "0", "."][..],
+        &["-p", "json", "-c", "."][..],
+    ] {
+        let output = run_tq(args, r#"{"nested": {"value": 1}}"#);
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"{\"nested\":{\"value\":1}}\n");
+    }
+    let output = run_tq(
+        &["-p", "toon", "-o", "json", "-c", "."],
+        "nested:\n  value: 1",
     );
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"{\"nested\":{\"value\":1}}\n");
 }
 
 #[test]
@@ -317,10 +345,11 @@ fn reports_trim_and_close_argument_errors() {
     assert_error(&["close", "--bogus"], "", close_usage);
     assert_error(&["close", "a", "b"], "", close_usage);
     // A close target that cannot be read.
+    let missing = "/nonexistent/tq-close-input.toonl";
     assert_error(
-        &["close", "/nonexistent/tq-close-input.toonl"],
+        &["close", missing],
         "",
-        "No such file or directory",
+        &std::fs::read(missing).unwrap_err().to_string(),
     );
 }
 
@@ -428,6 +457,7 @@ fn trims_toonl_regenerates_a_missing_trailing_newline_on_retained_headers() {
     std::fs::remove_file(&path).expect("remove toonl input");
 }
 
+#[cfg(unix)]
 #[test]
 fn trims_toonl_in_place_reports_the_underlying_filesystem_error() {
     // When the temp-then-rename write itself fails for a reason other than a
@@ -950,6 +980,59 @@ fn temp_file(name: &str) -> std::path::PathBuf {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ))
+}
+
+#[test]
+fn profiles_select_toon_syntax_for_reads_writes_and_check() {
+    let input = "[1]{id,tags[;]}:\n  1,a;b\n";
+    let canonical = r#"[{"id":1,"tags[;]":"a;b"}]"#;
+    let reddb = r#"[{"id":1,"tags":["a","b"]}]"#;
+    for (profile, expected) in [("canonical", canonical), ("reddb", reddb)] {
+        for mode in ["--strict", "--no-strict"] {
+            let output = run_tq(
+                &[
+                    "--profile",
+                    profile,
+                    mode,
+                    "-p",
+                    "toon",
+                    "-o",
+                    "json",
+                    "-c",
+                    ".",
+                ],
+                input,
+            );
+            assert!(output.status.success());
+            assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), expected);
+        }
+        let output = run_tq(
+            &[
+                "--profile",
+                profile,
+                "--primitive-array-columns",
+                "-p",
+                "json",
+                "-o",
+                "toon",
+                ".",
+            ],
+            reddb,
+        );
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .contains("tags[;]"),
+            profile == "reddb"
+        );
+        let check = run_tq(
+            &["check", "-p", "toon", &format!("--profile={profile}")],
+            "[1]{v[2]}:\n  1,2\n",
+        );
+        assert_eq!(check.status.success(), profile == "reddb");
+    }
+    assert_error(&["--profile", "bad", "."], input, "Invalid profile");
 }
 
 fn run_tq(args: &[&str], stdin: &str) -> std::process::Output {

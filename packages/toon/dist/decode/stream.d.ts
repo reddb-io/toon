@@ -1,5 +1,5 @@
 /**
- * Event-based streaming decoder (ADR 0006), targeting TOON spec v4.1.
+ * Event-based streaming decoder (ADR 0006), targeting TOON spec v4.4.
  *
  * Consumes TOON lines (without newlines) and yields the six JSON-semantic
  * events, each carrying its 1-based source line. The parser requests lines on
@@ -14,9 +14,14 @@
  */
 import type { ToonEvent } from '../events.js';
 import { ToonError } from '../errors.js';
+import { type ToonProfile } from '../profile.js';
 import { type ExtensionFieldNode } from './extension_events.js';
 export interface DecodeStreamOptions {
+    /** TOON syntax, independent of strict validation. Defaults to 'reddb'. */
+    profile?: ToonProfile;
+    /** @deprecated Use indentSize. */
     indent?: number;
+    /** Positive integer spaces per nesting level. Defaults to 2. */
     indentSize?: number;
     strict?: boolean;
     cyclicDiscriminatedArrays?: boolean;

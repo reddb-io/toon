@@ -1,10 +1,10 @@
 // ---------------------------------------------------------------------------
-// The TOON v4.1 encoder (issue #210)
+// The TOON v4.4 encoder (issue #210)
 // ---------------------------------------------------------------------------
 //
 // A faithful port of the TypeScript reference encoder (`encode/serialize.ts`,
 // `encode/shape.ts`, `encode/replacer.ts`): keyed tabular form, recursive
-// nested field groups, and v4.1 quoting are unconditional, with no opt-in flag.
+// nested field groups, and v4.4 quoting are unconditional, with no opt-in flag.
 // The output carries no trailing newline and round-trips through the one event
 // decoder ([`decode_with_options`]).
 
@@ -23,13 +23,15 @@ pub enum PathSegment {
 /// TypeScript `undefined`); at the root [`None`] keeps the original value.
 pub type EncodeReplacer<'a> = dyn Fn(&str, &Value, &[PathSegment]) -> Option<Value> + 'a;
 
-/// Options for [`encode_with_options`]. Canonical v4.1 forms are unconditional;
+/// Options for [`encode_with_options`]. Canonical v4.4 forms are unconditional;
 /// the surviving wire-efficiency extensions remain explicit opt-ins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EncodeOptions {
+    /// Canonical syntax suppresses all RedDB extension flags.
+    pub profile: ToonProfile,
     /// Active delimiter for array and tabular rows: comma, pipe, or tab.
     pub delimiter: char,
-    /// Spaces per indentation level.
+    /// Spaces per indentation level. Must be at least one.
     pub indent_size: usize,
     /// Emit primitive-array columns in otherwise tabular object arrays.
     pub primitive_array_columns: bool,
@@ -44,6 +46,7 @@ pub struct EncodeOptions {
 impl Default for EncodeOptions {
     fn default() -> Self {
         Self {
+            profile: ToonProfile::default(),
             delimiter: DOCUMENT_DELIMITER,
             indent_size: DEFAULT_INDENT,
             primitive_array_columns: false,
@@ -63,7 +66,7 @@ struct ResolvedEncode {
     max_depth: usize,
 }
 
-/// Encodes a value as TOON v4.1 with explicit options.
+/// Encodes a value as TOON v4.4 with explicit options.
 pub fn encode_with_options(value: &Value, options: EncodeOptions) -> Result<String, EncodeError> {
     encode_inner(value, options, None)
 }
@@ -84,11 +87,18 @@ fn encode_inner(
     replacer: Option<&EncodeReplacer>,
 ) -> Result<String, EncodeError> {
     validate_encode_delimiter(options.delimiter)?;
+    if options.indent_size == 0 {
+        return Err(EncodeError {
+            message: "invalid indentation",
+            max_depth: None,
+        });
+    }
+    let extensions = options.profile == ToonProfile::RedDb;
     let resolved = ResolvedEncode {
         delimiter: options.delimiter,
         indent_size: options.indent_size,
-        primitive_array_columns: options.primitive_array_columns,
-        object_array_columns: options.object_array_columns,
+        primitive_array_columns: extensions && options.primitive_array_columns,
+        object_array_columns: extensions && options.object_array_columns,
         max_depth: options.max_depth,
     };
     let value = match replacer {
@@ -96,7 +106,7 @@ fn encode_inner(
         None => value.clone(),
     };
     validate_encode_depth_recursive(&value, 0, options.max_depth)?;
-    if options.cyclic_discriminated_arrays {
+    if extensions && options.cyclic_discriminated_arrays {
         if let Value::Object(document) = &value {
             let mut output = String::new();
             if write_cyclic_discriminated_arrays(
@@ -590,7 +600,7 @@ fn encode_cells(values: &[Value], delimiter: char) -> String {
         .join(&delimiter.to_string())
 }
 
-/// Like [`primitive_text`], but strings use the canonical v4.1 quoting rule.
+/// Like [`primitive_text`], but strings use the canonical v4.4 quoting rule.
 fn canonical_primitive_text(value: &Value, delimiter: char) -> String {
     match value {
         Value::String(text) => canonical_string_literal(text, delimiter),
@@ -606,7 +616,7 @@ fn canonical_string_literal(value: &str, delimiter: char) -> String {
     }
 }
 
-/// The §7.2 quoting checklist as the v4.1 reference encoder applies it:
+/// The §7.2 quoting checklist as the v4.4 reference encoder applies it:
 /// whitespace is tested against ASCII space and tab only (the TS
 /// `/^[ \t]|[ \t]$/`), so a value padded with non-ASCII whitespace such as
 /// U+00A0 stays bare, and a leading `#` is quoted so it never reads as a comment.

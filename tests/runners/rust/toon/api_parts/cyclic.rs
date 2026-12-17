@@ -144,27 +144,25 @@ fn a_single_column_tabular_row_that_looks_like_a_field_ends_the_rows_early() {
 }
 
 #[test]
-fn non_strict_mode_reads_a_malformed_nested_array_header_as_a_literal_key() {
-    // `- [x] : 1` looks like a nested-array list item (§9.4), but `[x]` is not
-    // a valid header (no length digits), so it falls through. In non-strict
-    // mode the whole bracketed prefix becomes a literal object key instead of
-    // an error.
+fn non_strict_mode_requires_quotes_for_a_literal_bracketed_list_item_key() {
     let options = DecodeOptions {
         strict: false,
         ..DecodeOptions::default()
     };
-    let value =
-        Value::parse_with_options("items[1]:\n  - [x] : 1\n", &options)
-            .expect("literal key item");
+    let err = Value::parse_with_options("items[1]:\n  - [x] : 1\n", &options)
+        .expect_err("invalid nested header");
+    assert_eq!(err.line(), 2);
+    let value = Value::parse_with_options("items[1]:\n  - \"[x]\": 1\n", &options)
+        .expect("quoted literal key item");
     assert_eq!(value.to_json_value(), json!({"items": [{"[x]": 1}]}));
 }
 
 #[test]
-fn rejects_a_literal_control_character_inside_a_quoted_string() {
-    assert_eq!(
-        error("v: \"a\u{0001}b\"\n"),
-        "line 1: invalid quoted string"
-    );
+fn quoted_controls_decode_literally_and_reencode_as_escapes() {
+    let value = Value::parse_toon("v: \"a\u{0001}b\"\n").expect("literal control");
+    assert_eq!(value.to_json_value(), json!({"v": "a\u{0001}b"}));
+    assert_eq!(value.to_canonical_toon(), "v: \"a\\u0001b\"");
+    assert_eq!(json_of("v: mid\"quote"), json!({"v": "mid\"quote"}));
 }
 
 #[test]

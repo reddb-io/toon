@@ -1,0 +1,125 @@
+{
+  "category": "decode",
+  "tests": [
+    {
+      "name": "a header count above machine range is advisory",
+      "input": "a[99999999999999999999]: 1",
+      "options": { "strict": false },
+      "expected": {
+        "a": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "strict counts still apply above machine range",
+      "input": "a[99999999999999999999]: 1",
+      "shouldError": true
+    },
+    {
+      "name": "a root list keeps all observed items",
+      "input": "[99999999999999999999]:\n  - a\n  - b",
+      "options": { "strict": false },
+      "expected": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "name": "a named empty list ends at its sibling",
+      "input": "a[99999999999999999999]:\nz: 2",
+      "options": { "strict": false },
+      "expected": {
+        "a": [],
+        "z": 2
+      }
+    },
+    {
+      "name": "an oversized tabular header keeps the row delimiter",
+      "input": "a[99999999999999999999|]{x|y}:\n  1|2\n  3|4\nz: 0",
+      "options": { "strict": false },
+      "expected": {
+        "a": [
+          {
+            "x": 1,
+            "y": 2
+          },
+          {
+            "x": 3,
+            "y": 4
+          }
+        ],
+        "z": 0
+      }
+    },
+    {
+      "name": "a keyed table reads entries to the end of its scope",
+      "input": "m[99999999999999999999:]{v}:\n  x: 1\n  y: 2\nz: 0",
+      "options": { "strict": false },
+      "expected": {
+        "m": {
+          "x": {
+            "v": 1
+          },
+          "y": {
+            "v": 2
+          }
+        },
+        "z": 0
+      }
+    },
+    {
+      "name": "keyed and keyless counts on list items are advisory",
+      "input": "[2]:\n  - a[99999999999999999999]: 1,2\n  - [99999999999999999999]:\n      - 3",
+      "options": { "strict": false },
+      "expected": [
+        {
+          "a": [
+            1,
+            2
+          ]
+        },
+        [
+          3
+        ]
+      ]
+    },
+    {
+      "name": "oversized counts still require complete tabular rows",
+      "input": "a[99999999999999999999]{x,y}:\n  1",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "oversized counts still require complete keyed entries",
+      "input": "m[99999999999999999999:]{x,y}:\n  k: 1",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "a leading zero is invalid even above machine range",
+      "input": "a[099999999999999999999]: 1",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "an invalid suffix remains a syntax error after overflow",
+      "input": "a[99999999999999999999x]: 1",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "a plus sign cannot precede a large count",
+      "input": "a[+99999999999999999999]: 1",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "a quoted key preserves apparent counts literally",
+      "input": "\"a[99999999999999999999]\": 1",
+      "expected": {
+        "a[99999999999999999999]": 1
+      }
+    }
+  ]
+}

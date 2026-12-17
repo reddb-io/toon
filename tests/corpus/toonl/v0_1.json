@@ -4,6 +4,18 @@
   "mediaHint": "application/toonl",
   "tests": [
     {
+      "name": "error/literal-control-in-quoted-cell",
+      "kind": "error",
+      "input": "[]{value}:\n\"x\u0001y\"\n",
+      "expectedError": "invalid quoted string"
+    },
+    {
+      "name": "error/embedded-quotes-in-bare-cell",
+      "kind": "error",
+      "input": "[]{value}:\na\"b\"c\n",
+      "expectedError": "invalid quoted string"
+    },
+    {
       "name": "decode/unicode-whitespace-in-cells-is-content",
       "kind": "decode",
       "input": "[]{a,b}:\n\u00a0x\u00a0, y\u3000\n\u2028,\tz\n[=2]\n",

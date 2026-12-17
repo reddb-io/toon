@@ -183,6 +183,7 @@ fn label(path: &Path) -> String {
         .unwrap_or(&path)
         .display()
         .to_string()
+        .replace('\\', "/")
 }
 
 // ---------------------------------------------------------------------------
@@ -398,18 +399,7 @@ fn run_fixture(args: &[String]) -> Run {
     run_tq(&args.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
-/// v4.1.1 renormalization baseline (Spec #203, issue #204).
-///
-/// vendor/toon-spec is pinned at v4.1.1. The renormalized v4 corpus carries
-/// decode cases whose spec expectation the compatibility decoder does not yet
-/// match through the `tq` CLI — a `shouldError` case the lenient decoder accepts,
-/// or a valid v4 form it cannot yet read. They are recorded here as an explicit
-/// expected-failure baseline, not skipped silently, so the pre-rebase gap is
-/// demonstrable and the sweep stays green until the decoder rewrites land.
-///
-/// This mirrors tests/runners/rust/toon/expected-failures.txt and, like it, is a
-/// ratchet: an entry that starts matching the spec is a stale entry, and the test
-/// says so instead of going quiet.
+/// Keep the CLI's 4.4.0 fixture ledger empty. Stale exceptions fail the test.
 const DECODE_FIXTURE_DIVERGENCES: &str = "tests/runners/rust/tq/decode-expected-failures.txt";
 
 fn read_expected_divergences(relative: &str) -> std::collections::BTreeSet<String> {

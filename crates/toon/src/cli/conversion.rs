@@ -13,7 +13,7 @@ use crate::{
 use super::errors::CliError;
 use super::io::{
     format_input_label, open_line_reader, read_input, relative_label, CliIo, InputSource,
-    OutputSink, Recorder,
+    OutputSink, Recorder, INVALID_UTF8,
 };
 use super::json_from_events::JsonWriter;
 use super::token_stats::format_statistics;
@@ -24,6 +24,7 @@ pub struct Conversion {
     pub input: InputSource,
     pub output: Option<PathBuf>,
     pub indent_size: usize,
+    pub profile: crate::ToonProfile,
 }
 
 pub fn encode_to_toon(
@@ -39,6 +40,7 @@ pub fn encode_to_toon(
     let toon = encode_with_options(
         &value,
         EncodeOptions {
+            profile: config.profile,
             delimiter,
             indent_size: config.indent_size,
             ..EncodeOptions::default()
@@ -63,10 +65,11 @@ pub fn decode_to_json(
     strict: bool,
     io: &mut dyn CliIo,
 ) -> Result<(), CliError> {
-    let (reader, recorder) = open_line_reader(&config.input, strict, io)?;
+    let (reader, recorder) = open_line_reader(&config.input, io)?;
     let events = decode_event_reader(
         reader,
         &DecodeStreamOptions {
+            profile: config.profile,
             indent: config.indent_size,
             strict,
             ..DecodeStreamOptions::default()
@@ -78,7 +81,11 @@ pub fn decode_to_json(
 
     for event in events {
         let event = event.map_err(|error| describe_decode_failure(&error, &recorder))?;
-        writer.write_event(&event, &mut sink, io)?;
+        if strict {
+            writer.write_event(&event, &mut sink, io)?;
+        } else {
+            writer.write_lenient_event(event, &mut sink, io)?;
+        }
     }
     writer.finish()?;
     sink.finish(io)?;
@@ -100,10 +107,11 @@ pub fn check_input(
 ) -> Result<(), CliError> {
     let label = format_input_label(&config.input, io.cwd());
     if decode {
-        let (reader, recorder) = open_line_reader(&config.input, strict, io)?;
+        let (reader, recorder) = open_line_reader(&config.input, io)?;
         let events = decode_event_reader(
             reader,
             &DecodeStreamOptions {
+                profile: config.profile,
                 indent: config.indent_size,
                 strict,
                 ..DecodeStreamOptions::default()
@@ -122,6 +130,7 @@ pub fn check_input(
     encode_with_options(
         &value,
         EncodeOptions {
+            profile: config.profile,
             delimiter,
             indent_size: config.indent_size,
             ..EncodeOptions::default()
@@ -132,14 +141,10 @@ pub fn check_input(
     Ok(())
 }
 
-/// Turns a positioned decoder failure into the message the user sees. Bytes
-/// the strict reader refused never reached the decoder as text, so that
-/// failure is reported as what it is rather than as a syntax error.
+/// The byte reader can fail before the grammar sees a line of text.
 fn describe_decode_failure(error: &ParseError, recorder: &Recorder) -> CliError {
     if recorder.saw_invalid_utf8() {
-        return CliError::new(
-            "Input is not valid UTF-8. Pass --no-strict to replace ill-formed bytes",
-        );
+        return CliError::new(INVALID_UTF8);
     }
     let line = error.line();
     CliError::decode(line, &error.detail(), recorder.line(line).as_deref())

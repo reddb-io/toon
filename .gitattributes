@@ -1,0 +1,7 @@
+# These fixtures and examples are parsed or compared byte-for-byte.
+/tests/golden/** text=auto eol=lf
+/tests/corpus/** text=auto eol=lf
+/packages/vscode-toon/examples/*.toon* text eol=lf
+/packages/toon/bin/toon.mjs text eol=lf
+/README.md text eol=lf
+/packages/toon/README.md text eol=lf

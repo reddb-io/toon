@@ -10,6 +10,19 @@ const require = createRequire(import.meta.url)
 const core = require('../lib/core.cjs')
 const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 
+test('diagnostics and edits share a profile while TOONL retains its grammar', () => {
+  const canonical = { profile: 'canonical' }
+  const input = '[1]{id,tags[;]}:\n  1,a;b'
+  assert.deepEqual(JSON.parse(core.toonToJson(codec, input, 'toon', canonical)), [{ id: 1, 'tags[;]': 'a;b' }])
+  assert.deepEqual(codec.decode(core.formatToon(codec, input, canonical).text), [{ id: 1, 'tags[;]': 'a;b' }])
+  assert.deepEqual(JSON.parse(core.toonToJson(codec, input)), [{ id: 1, tags: ['a', 'b'] }])
+  const matrix = '[1]{point[2]}:\n  1,2'
+  assert.ok(core.validate(codec, 'toon', matrix, canonical))
+  assert.equal(core.validate(codec, 'toon', matrix), null)
+  const log = readFileSync(new URL('../examples/sample.toonl', import.meta.url), 'utf8')
+  assert.equal(core.validate(codec, 'toonl', log, canonical), null)
+})
+
 test('valid documents raise no diagnostic', () => {
   assert.equal(core.validate(codec, 'toon', 'users[2]{id,name}:\n  1,Ada\n  2,Linus\n'), null)
   assert.equal(core.validate(codec, 'toonl', '[]{id,name}:\n1,Ada\n2,Linus\n[=2]\n'), null)
@@ -62,6 +75,9 @@ test('the manifest wires the entry point, activation, commands and settings', ()
     manifest.contributes.commands.map((command) => command.command),
     ['reddbToon.convertJsonToToon', 'reddbToon.convertToonToJson'],
   )
-  assert.deepEqual(Object.keys(manifest.contributes.configuration.properties), ['reddbToon.validate', 'reddbToon.delimiter'])
+  const settings = manifest.contributes.configuration.properties
+  assert.deepEqual(Object.keys(settings), ['reddbToon.validate', 'reddbToon.profile', 'reddbToon.delimiter'])
+  assert.deepEqual(settings['reddbToon.profile'].enum, ['reddb', 'canonical'])
+  assert.equal(settings['reddbToon.profile'].default, 'reddb')
   assert.equal(manifest.scripts.build, 'node scripts/vendor-codec.mjs')
 })

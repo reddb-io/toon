@@ -58,21 +58,19 @@ export function buildValueFromEvents(events) {
 /** Decodes pre-split TOON lines into one JSON value. */
 export function decodeFromLines(lines, options) {
     const value = buildValueFromEvents(decodeEventsFromLines(lines, options));
-    return options?.reviver ? applyReviver(value, options.reviver) : value;
+    const decoded = options?.profile !== 'canonical' && options?.cyclicDiscriminatedArrays === true
+        ? expandCyclicDiscriminatedArrays(value)
+        : value;
+    return options?.reviver ? applyReviver(decoded, options.reviver) : decoded;
 }
 export function decodeValue(input, options) {
-    const { reviver, ...streamOptions } = options ?? {};
     // A UTF-16 unit never encodes to fewer UTF-8 bytes, so an oversized string
     // fails here without being split; the line classifier counts the rest.
     const maxInputBytes = options?.maxInputBytes ?? 0;
     if (maxInputBytes > 0 && maxInputBytes !== Number.POSITIVE_INFINITY && input.length > maxInputBytes) {
         throw new ToonDecodeError(`input exceeds maxInputBytes (${Math.floor(maxInputBytes)})`, { line: 0 });
     }
-    const value = decodeFromLines(linesFromString(input), streamOptions);
-    const decoded = (options?.cyclicDiscriminatedArrays === true
-        ? expandCyclicDiscriminatedArrays(value)
-        : value);
-    return reviver ? applyReviver(decoded, reviver) : decoded;
+    return decodeFromLines(linesFromString(input), options);
 }
 /** Iterates string lines without allocating a whole-document line array. */
 function* linesFromString(input) {

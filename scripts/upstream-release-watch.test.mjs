@@ -107,12 +107,12 @@ test('duplicate drift runs update the single tracking issue', async () => {
   assert.match(calls[0][1].body, /v2\.1\.0/)
 })
 
-test('the standalone workflow runs weekly and can upsert the tracking issue', async () => {
+test('the standalone workflow runs on manual dispatch and can upsert the tracking issue', async () => {
   const workflow = await readFile('.github/workflows/upstream-release-watch.yml', 'utf8')
 
   assert.match(workflow, /^name: Upstream release watch$/m)
   assert.match(workflow, /workflow_dispatch:/)
-  assert.match(workflow, /cron: ['"]17 9 \* \* 1['"]/)
+  assert.doesNotMatch(workflow, /^\s*(?:schedule|cron):/m)
   assert.match(workflow, /issues: write/)
   assert.match(workflow, /submodules: true/)
   assert.match(workflow, /node scripts\/upstream-release-watch\.mjs --write-issue/)

@@ -1,0 +1,4 @@
+✖ Failed to decode TOON at line 3: expected a keyed entry row
+
+  3 |   boom
+        ^

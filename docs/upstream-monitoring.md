@@ -32,7 +32,7 @@ pnpm check:upstream -- --snapshot path/to/snapshot.json --date 2026-08-07
 ```
 
 CI runs `pnpm test:upstream` against in-memory fixtures, so parser and decision
-coverage never depends on live API availability. A separate weekly workflow
+coverage never depends on live API availability. A separate manually triggered workflow
 runs the bounded live check and writes its report to the workflow summary.
 
 After reviewing a report and rerunning the evidence named in it, a maintainer
@@ -59,8 +59,8 @@ remaining JSON-input limit is documented in the crate README. When an engine
 ingests through JSON, the expectation is the `f64` reading, so the TypeScript
 engines' documented `Number` domain is not reported.
 
-The run is now a weekly workflow, `.github/workflows/toon-diff.yml` (Mondays,
-and on demand). It builds the Rust `toon` CLI, checks out toon-diff at a
+The manual workflow `.github/workflows/toon-diff.yml` now uses the 4.4.0
+reference. It builds the Rust `toon` CLI, checks out toon-diff at a
 pinned revision, and copies in the driver from
 [`scripts/toon-diff/reddb-matrix.ts`](../scripts/toon-diff/reddb-matrix.ts).
 It then runs two generator seeds against the upstream TypeScript reference

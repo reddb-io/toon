@@ -1,0 +1,194 @@
+{
+  "category": "decode",
+  "tests": [
+    {
+      "name": "a comma inside a RedDB list marker leaves pipe separators intact",
+      "input": "items[1|]{id|tags[,]}:\n  1|a,b",
+      "expected": { "items": [{ "id": 1, "tags": ["a", "b"] }] }
+    },
+    {
+      "name": "rejects unclosed bracket",
+      "input": "a[1:",
+      "options": { "strict": true },
+      "shouldError": true
+    },
+    {
+      "name": "rejects missing final colon",
+      "input": "a[2:]{x}",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "rejects anonymous object entry",
+      "input": "a:\n  [2]: 1,2",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "rejects anonymous table item",
+      "input": "items[1]:\n  - [0]{x}:",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "rejects inline tabular",
+      "input": "b[1]{c}: x",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "rejects inline tabular item",
+      "input": "items[1]:\n  - k[1]{a}: 1",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "rejects space before bracket",
+      "input": "foo [2]: bar,baz",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "rejects nested wrong delimiter",
+      "input": "items[1|]{a|n{x,y}}:\n  1|2",
+      "options": { "strict": true },
+      "shouldError": true
+    },
+    {
+      "name": "rejects tab in pipe fields",
+      "input": "a[0|]{x\ty}:",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "rejects pipe in comma fields",
+      "input": "a[0]{x|y}:",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "rejects space before group",
+      "input": "a[0]{b {c}}:",
+      "options": { "strict": true },
+      "shouldError": true
+    },
+    {
+      "name": "rejects nameless group",
+      "input": "a[0]{x,{y}}:",
+      "options": { "strict": true },
+      "shouldError": true
+    },
+    {
+      "name": "rejects text after group",
+      "input": "a[0]{b{c}d}:",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "mismatched delimiter in a single group",
+      "input": "a[0|]{n{x,y}}:",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "quoted marker cannot enable mixed field delimiters",
+      "input": "a[0|]{\"x[y]\",z}:",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "tab before a nested group",
+      "input": "a[0\t]{x\tb \t{c}}:",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "unquoted bracket in an object field",
+      "input": "a:\n  k[1:",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "missing keyed header colon on a hyphen line",
+      "input": "items[1]:\n  - x[1:]{id}",
+      "options": { "strict": false },
+      "shouldError": true
+    },
+    {
+      "name": "quoted literal brackets stay in the key",
+      "input": "\"foo[2]extra\": a,b",
+      "options": { "strict": false },
+      "expected": {
+        "foo[2]extra": "a,b"
+      }
+    },
+    {
+      "name": "bracket after colon belongs to the value",
+      "input": "a:b[2]: x",
+      "options": { "strict": false },
+      "expected": {
+        "a": "b[2]: x"
+      }
+    },
+    {
+      "name": "quoted colon in a header key",
+      "input": "\"x:y\"[2]: 1,2",
+      "options": { "strict": false },
+      "expected": {
+        "x:y": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "name": "nested groups and quoted delimiters",
+      "input": "a[1|]{id|n{\"x,y\"|\"a|b\"}}:\n  2|3|4",
+      "options": { "strict": false },
+      "expected": {
+        "a": [
+          {
+            "id": 2,
+            "n": {
+              "x,y": 3,
+              "a|b": 4
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "keyless primitive arrays as items",
+      "input": "items[1]:\n  - [2]: 1,2",
+      "options": { "strict": false },
+      "expected": {
+        "items": [
+          [
+            1,
+            2
+          ]
+        ]
+      }
+    },
+    {
+      "name": "literal brackets without an unquoted colon",
+      "input": "items[2]",
+      "options": { "strict": false },
+      "expected": "items[2]"
+    },
+    {
+      "name": "quoted empty name before a group",
+      "input": "m[1]{\"\"{id}}:\n  1",
+      "options": { "strict": false },
+      "expected": {
+        "m": [
+          {
+            "": {
+              "id": 1
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -8,12 +8,13 @@
 import { ToonlCursorInvalidationError, asToonlError, toonlError } from './errors.js'
 import { decodeValue } from './decode/build.js'
 import { encode } from './encode/serialize.js'
+import type { DecodeOptions, EncodeOptions } from './types.js'
 import {
   DOCUMENT_DELIMITER,
   canonicalKey,
   isPrimitive,
-  parseKey,
-  parseScalar,
+  parseToonlKey,
+  parseToonlScalar,
   primitiveText,
   setKey,
   splitDelimited,
@@ -114,7 +115,7 @@ function parseHeaderLine(line, lineNumber) {
   const fieldText = suffix.slice(1, -2)
   let fields
   try {
-    fields = splitDelimited(fieldText, delimiter, lineNumber).map((field) => parseKey(field, lineNumber)[0])
+    fields = splitDelimited(fieldText, delimiter, lineNumber).map((field) => parseToonlKey(field, lineNumber))
   } catch (error) {
     throw asToonlError(error)
   }
@@ -147,7 +148,7 @@ function parseRow(line, delimiter, expectedCells, lineNumber) {
   }
   for (const cell of cells) {
     try {
-      parseScalar(cell, lineNumber)
+      parseToonlScalar(cell, lineNumber)
     } catch (error) {
       throw asToonlError(error)
     }
@@ -160,7 +161,7 @@ function rowRecord(fields, cells, lineNumber) {
   const record = {}
   fields.forEach((field, index) => {
     try {
-      setKey(record, field, parseScalar(cells[index], lineNumber))
+      setKey(record, field, parseToonlScalar(cells[index], lineNumber))
     } catch (error) {
       throw asToonlError(error)
     }
@@ -849,14 +850,14 @@ export function recordTransform(fn, options) {
   })
 }
 
-/** Converts a whole JSON document string to canonical TOON. */
-export function jsonToToon(input) {
-  return encode(JSON.parse(input))
+/** Converts a whole JSON document string to TOON. */
+export function jsonToToon(input, options?: EncodeOptions) {
+  return encode(JSON.parse(input), options)
 }
 
 /** Converts a whole TOON document string to compact JSON. */
-export function toonToJson(input) {
-  return JSON.stringify(decodeValue(input))
+export function toonToJson(input, options?: DecodeOptions) {
+  return JSON.stringify(decodeValue(input, options))
 }
 
 // ---------------------------------------------------------------------------
@@ -889,7 +890,7 @@ function normalizeHeaderFields(fields) {
   return fields.map((field) => {
     let name
     try {
-      ;[name] = parseKey(String(field), 0)
+      name = parseToonlKey(String(field), 0)
     } catch (error) {
       throw asToonlError(error)
     }
@@ -997,7 +998,7 @@ export class ToonlEncoder {
     }
     for (const cell of cells) {
       try {
-        parseScalar(cell, 0)
+        parseToonlScalar(cell, 0)
       } catch (error) {
         throw asToonlError(error)
       }

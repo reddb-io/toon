@@ -1,4 +1,5 @@
 import type { DecodeStreamOptions } from './decode/stream.js'
+import type { ToonProfile } from './profile.js'
 import type { EncodeOptions } from './encode/serialize.js'
 import type { EncodeReplacer } from './encode/replacer.js'
 import type { ToonEvent } from './events.js'
@@ -33,12 +34,14 @@ export interface DecodeOptions extends DecodeStreamOptions {
 export type JsonStreamEvent = ToonEvent
 
 export type ResolvedDecodeOptions = Readonly<{
+  profile?: ToonProfile
   indentSize: number
   strict: boolean
   reviver?: DecodeReviver
 }>
 
 export type ResolvedEncodeOptions = Readonly<{
+  profile?: ToonProfile
   indentSize: number
   delimiter: ',' | '|' | '\t'
   replacer?: EncodeReplacer

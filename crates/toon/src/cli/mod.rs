@@ -76,6 +76,7 @@ fn run(argv: &[String], io: &mut dyn CliIo, verbose: &mut bool) -> Result<(), Cl
     let config = Conversion {
         input,
         output,
+        profile: args.profile.parse().map_err(CliError::new)?,
         indent_size,
     };
 
@@ -119,27 +120,12 @@ fn detect_mode(input: &InputSource, encode_flag: bool, decode_flag: bool) -> Mod
     Mode::Encode
 }
 
-/// `Number.parseInt(value || '2', 10)` with upstream's `< 0` rejection: a
-/// leading integer wins, trailing text is ignored, and text with no leading
-/// integer at all is the `NaN` upstream refuses.
+/// An omitted value retains the CLI default. Parse the entire decimal argument.
 fn parse_indent(value: &str) -> Option<usize> {
     if value.is_empty() {
         return Some(2);
     }
-
-    let text = value.trim_start();
-    let (negative, digits) = match text.strip_prefix(['-', '+']) {
-        Some(rest) => (text.starts_with('-'), rest),
-        None => (false, text),
-    };
-    let end = digits
-        .find(|character: char| !character.is_ascii_digit())
-        .unwrap_or(digits.len());
-    if end == 0 {
-        return None;
-    }
-    let magnitude: usize = digits[..end].parse().ok()?;
-    (!negative || magnitude == 0).then_some(magnitude)
+    value.trim().parse::<usize>().ok().filter(|&n| n > 0)
 }
 
 /// Accepts the upstream literals plus the readable names `tq` already takes.

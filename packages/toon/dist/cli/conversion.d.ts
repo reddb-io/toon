@@ -3,11 +3,13 @@
  * codec: JSON to TOON and TOON back to JSON. Results go to stdout or to
  * `--output`; every diagnostic goes to stderr, so a pipeline stays clean.
  */
+import type { ToonProfile } from '../profile.js';
 import { type CliIo, type InputSource } from './io.js';
 export interface ConversionConfig {
     input: InputSource;
     output?: string;
     indentSize: number;
+    profile: ToonProfile;
     io: CliIo;
 }
 export declare function encodeToToon(config: ConversionConfig & {
@@ -26,6 +28,7 @@ export declare function checkInput(config: {
     input: InputSource;
     mode: 'encode' | 'decode';
     delimiter: ',' | '|' | '\t';
+    profile: ToonProfile;
     indentSize: number;
     strict: boolean;
     io: CliIo;

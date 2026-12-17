@@ -35,28 +35,34 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       : { type: 'file', path: path.resolve(io.cwd, args.input) }
     const output = args.output ? path.resolve(io.cwd, args.output) : undefined
 
-    const indentSize = Number.parseInt(args.indent || '2', 10)
-    if (Number.isNaN(indentSize) || indentSize < 0) {
+    const indent = (args.indent || '2').trim()
+    const indentSize = Number(indent)
+    if (!/^\+?\d+$/.test(indent) || !Number.isSafeInteger(indentSize) || indentSize < 1) {
       throw new CliError(`Invalid indent value: ${args.indent}`)
     }
 
     const delimiter = resolveDelimiter(args.delimiter)
+    const { profile } = args
+    if (profile !== 'canonical' && profile !== 'reddb') {
+      throw new CliError('Invalid profile. Expected canonical or reddb')
+    }
     const mode = detectMode(input, args.encode, args.decode)
 
     if (args.check) {
       if (output) throw new CliError('--check writes no output; drop --output')
-      await checkInput({ input, mode, delimiter, indentSize, strict: args.strict, io })
+      await checkInput({ input, mode, profile, delimiter, indentSize, strict: args.strict, io })
     } else if (mode === 'encode') {
       await encodeToToon({
         input,
         output,
         delimiter,
+        profile,
         indentSize,
         shouldPrintStats: args.stats,
         io,
       })
     } else {
-      await decodeToJson({ input, output, indentSize, strict: args.strict, io })
+      await decodeToJson({ input, output, profile, indentSize, strict: args.strict, io })
     }
 
     return 0

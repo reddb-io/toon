@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
+import { createRequire } from 'node:module'
 
 const pkgRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const readJson = (rel) => JSON.parse(readFileSync(path.join(pkgRoot, rel), 'utf8'))
@@ -12,6 +13,60 @@ const toonGrammar = readJson('syntaxes/toon.tmLanguage.json')
 const toonlGrammar = readJson('syntaxes/toonl.tmLanguage.json')
 const injectionGrammar = readJson('syntaxes/toon-markdown-injection.tmLanguage.json')
 const grammars = { toonGrammar, toonlGrammar, injectionGrammar }
+
+test('4.4 TextMate scopes keep quoted keys, nested fields and delimiters in context', async () => {
+  const require = createRequire(import.meta.url)
+  const onig = require('vscode-oniguruma')
+  const { Registry } = require('vscode-textmate')
+  await onig.loadWASM(readFileSync(require.resolve('vscode-oniguruma/release/onig.wasm')))
+  const registry = new Registry({
+    onigLib: Promise.resolve({
+      createOnigScanner: patterns => new onig.OnigScanner(patterns),
+      createOnigString: s => new onig.OnigString(s),
+    }),
+    loadGrammar: async scope => scope === 'source.toon' ? toonGrammar : null,
+  })
+  const grammar = await registry.loadGrammar('source.toon')
+  function check(source, token, scope) {
+    let stack
+    const lines = source.split('\n')
+    const last = lines.at(-1)
+    for (const line of lines.slice(0, -1)) stack = grammar.tokenizeLine(line, stack).ruleStack
+    const actual = grammar.tokenizeLine(last, stack).tokens.map(t => [
+      last.slice(t.startIndex, t.endIndex), t.scopes.at(-1),
+    ])
+    assert.ok(actual.some(([s, name]) => s === token && name === scope + '.toon'),
+      JSON.stringify({ source, token, scope, actual }))
+  }
+  for (const [line, key] of [['-  key[1]: x', 'key'], ['n\u00a0[1]: y', 'n\u00a0'],
+    ['a\t: 1', 'a\t'], ['foo-bar: 1', 'foo-bar'], ['a:b[2]: x', 'a']]) {
+    check(line, key, 'entity.name.tag.key')
+  }
+  check('"a:b"[2]: 1,2', '"a:b"', 'entity.name.tag.key.quoted')
+  check('a[1]{n{"x,y",z}}:', '"x,y"', 'variable.parameter.field.quoted')
+  check('[2:|]{a|b}:', 'b', 'variable.parameter.field')
+  check('m[1:]{v}:\n  : 4', ':', 'punctuation.separator.key-value')
+  check(': 1', ':', 'punctuation.separator.key-value')
+  check('a:30', '30', 'constant.numeric')
+  check('a:true', 'true', 'constant.language')
+  for (const n of ['1e5', '-0']) check('n[4]: 1e5,-0,.5,05', n, 'constant.numeric')
+  for (const s of ['05', '.5']) check('n[4]: 1e5,-0,.5,05', s, 'string.unquoted')
+  check('n: +1', '+1', 'string.unquoted')
+  check('a[2:]{x}', 'a[2:]{x}', 'string.unquoted')
+  check('n: a,b|c', 'a,b|c', 'string.unquoted')
+  check('x[2|]: a,b|c', 'a,b', 'string.unquoted')
+  check('- t[1|]{a|b}:\n    x,y|z', 'x,y', 'string.unquoted')
+  check('- t[1|]{a|b}:\n    x|y\n  k: a|b', 'a|b', 'string.unquoted')
+  check('tags[1]: []', '[]', 'string.unquoted')
+  check('- []', '[]', 'constant.language.empty-array')
+  check('name: "a # b"', 'a # b', 'string.quoted.double')
+  check('note: x #tag', 'x #tag', 'string.unquoted')
+  check('k: "\\u00e9"', '\\u00e9', 'constant.character.escape')
+  for (const line of ['k: "\\/"', '"a\\/b": 1']) {
+    check(line, '\\/', 'invalid.illegal.unrecognized-string-escape')
+  }
+  registry.dispose()
+})
 
 // TextMate grammars run on Oniguruma. The two language grammars stick to the
 // JS-compatible subset so `new RegExp` doubles as a syntax smoke test; the
@@ -37,10 +92,11 @@ function* walkRules(node, trail = '$') {
 }
 
 const rx = (grammar, key, field = 'match') => {
+  // In the grammar, the line and list rules consume this prefix before \G.
   const rule = grammar.repository[key]
   assert.ok(rule, `repository entry ${key} exists`)
   assert.ok(rule[field], `repository entry ${key} has a ${field} regex`)
-  return new RegExp(jsCompilable(rule[field]))
+  return new RegExp(jsCompilable(rule[field].replace('\\G', '^[ \\t]*(?:- +)?')))
 }
 
 test('every grammar regex compiles as a JS RegExp after Oniguruma stripping', () => {
@@ -106,7 +162,7 @@ test('manifest wires languages, grammars, and configurations consistently', () =
 })
 
 test('toon: array headers match every header shape from the specs', () => {
-  const header = rx(toonGrammar, 'array-header')
+  const header = rx(toonGrammar, 'array-header', 'begin')
   const matching = [
     'users[2]{id,name,active}:',
     'items[3]: apple,banana,cherry',
@@ -129,7 +185,7 @@ test('toon: array headers match every header shape from the specs', () => {
   for (const line of nonMatching) assert.ok(!header.test(line), `header rejects: ${line}`)
 })
 
-test('toon: v4.1 full-line comment lines (§5.1) match, mid-line # is content', () => {
+test('toon: v4.4 full-line comment lines (§5.1) match, mid-line # is content', () => {
   const comment = rx(toonGrammar, 'comment')
   for (const line of ['#', '# a note', '#no space', '   # indented with spaces', '    #']) {
     assert.ok(comment.test(line), `comment matches: ${JSON.stringify(line)}`)
@@ -141,7 +197,7 @@ test('toon: v4.1 full-line comment lines (§5.1) match, mid-line # is content', 
   }
 })
 
-test('toon: v4.1 keyed tabular headers (§9.5) match, plain array headers do not', () => {
+test('toon: v4.4 keyed tabular headers (§9.5) match, plain array headers do not', () => {
   const keyedTabular = rx(toonGrammar, 'keyed-tabular-header')
   for (const line of [
     'users[2:]{id,name}:',
@@ -167,8 +223,8 @@ test('toon: v4.1 keyed tabular headers (§9.5) match, plain array headers do not
   }
 })
 
-test('toon: v4.1 nested field groups (§9.3) match inside tabular and keyed headers', () => {
-  const arrayHeader = rx(toonGrammar, 'array-header')
+test('toon: v4.4 nested field groups (§9.3) match inside tabular and keyed headers', () => {
+  const arrayHeader = rx(toonGrammar, 'array-header', 'begin')
   const keyedTabular = rx(toonGrammar, 'keyed-tabular-header')
   // A field entry may carry its own braced field list, to any depth.
   assert.ok(arrayHeader.test('orders[2]{id,customer{name,country},total}:'))
@@ -190,7 +246,7 @@ test('toon: keyed-map collapse headers (Extension 2) match', () => {
 })
 
 test('toon: key-value lines match, headers and rows do not', () => {
-  const keyValue = rx(toonGrammar, 'key-value', 'begin')
+  const keyValue = rx(toonGrammar, 'key-value')
   for (const line of ['id: 123', 'server.host: localhost', 'config:', '"my key": 1', 'joe: Joe,Schmoe']) {
     assert.ok(keyValue.test(line), `key-value matches: ${line}`)
   }
@@ -269,7 +325,7 @@ test('toonl: reserved `- ` lines and tagged rows are recognized', () => {
 
 test('fixtures parse against the structural patterns they showcase', () => {
   const toonSample = readFileSync(path.join(pkgRoot, 'examples/sample.toon'), 'utf8').split('\n')
-  const header = rx(toonGrammar, 'array-header')
+  const header = rx(toonGrammar, 'array-header', 'begin')
   assert.ok(toonSample.filter((line) => header.test(line)).length >= 10, 'sample.toon exercises headers')
   const keyedMap = rx(toonGrammar, 'keyed-map-header')
   assert.ok(toonSample.some((line) => keyedMap.test(line)), 'sample.toon exercises keyed-map collapse')

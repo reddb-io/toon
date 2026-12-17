@@ -5,6 +5,11 @@ local draft for maintainer review. Posting it to `toon-format/spec` requires a
 fresh human approval; after posting, record the comment URL and response in the
 final section.
 
+## Status on 2026-12-16
+
+The mixed-column issue and PR are closed. The historical draft below predates
+the 4.4.0 checkpoint and remains unposted. See [current status](toon-official-spec.md).
+
 ## Source check — 2026-09-23
 
 | Source | Freshly checked state | Relevance |

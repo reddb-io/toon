@@ -1,4 +1,4 @@
-// Event-based streaming decoder (ADR 0006), targeting TOON spec v4.1.
+// Event-based streaming decoder (ADR 0006), targeting TOON spec v4.4.
 //
 // The Rust twin of `packages/toon/src/decode/stream.ts`: consumes a document,
 // produces the six JSON-semantic events, each carrying its 1-based source
@@ -16,6 +16,8 @@ use std::thread::JoinHandle;
 pub enum ToonEvent {
     StartObject { line: usize },
     EndObject { line: usize },
+    /// The declared count, saturated at `usize::MAX` if it cannot be represented.
+    /// This is a hint only. Count items until `EndArray` and never reserve by this value.
     StartArray { length: usize, line: usize },
     EndArray { line: usize },
     Key { key: String, line: usize },
@@ -24,6 +26,9 @@ pub enum ToonEvent {
 
 #[derive(Debug, Clone)]
 pub struct DecodeStreamOptions {
+    /// TOON syntax, independent of strict validation.
+    pub profile: ToonProfile,
+    /// Spaces per indentation level. Must be at least one.
     pub indent: usize,
     pub strict: bool,
     /// Reconstruct cyclic discriminated arrays instead of returning metadata.
@@ -43,6 +48,7 @@ pub struct DecodeStreamOptions {
 impl Default for DecodeStreamOptions {
     fn default() -> Self {
         Self {
+            profile: ToonProfile::default(),
             indent: DEFAULT_INDENT,
             strict: true,
             cyclic_discriminated_arrays: false,
@@ -58,6 +64,7 @@ impl Default for DecodeStreamOptions {
 struct StreamCtx {
     indent_size: usize,
     strict: bool,
+    extensions: bool,
     object_array_columns: bool,
     max_depth: usize,
     max_input_bytes: usize,
@@ -71,6 +78,7 @@ impl StreamCtx {
         Self {
             indent_size: options.indent,
             strict: options.strict,
+            extensions: options.profile == ToonProfile::RedDb,
             object_array_columns: options.object_array_columns,
             max_depth: options.max_depth,
             max_input_bytes: options.max_input_bytes,
@@ -84,35 +92,62 @@ impl StreamCtx {
 #[derive(Clone, Copy)]
 struct ArraySpanState {
     line: usize,
-    declared: usize,
+    declared: DeclaredLength,
     actual: usize,
     unit: &'static str,
 }
 
-fn record_array_span(
+fn check_stream_count(
     ctx: &StreamCtx,
     line: usize,
-    declared: usize,
+    declared: DeclaredLength,
     actual: usize,
     unit: &'static str,
-) {
+    span_unit: &'static str,
+) -> Result<(), ParseError> {
+    if !ctx.strict || declared == DeclaredLength::Exact(actual) {
+        return Ok(());
+    }
     ctx.truncation_span.set(Some(ArraySpanState {
         line,
         declared,
         actual,
-        unit,
+        unit: span_unit,
     }));
+    Err(stream_count_error(line, declared, actual, unit))
 }
 
 #[derive(Debug, Clone)]
 struct StreamLine {
     number: usize,
     depth: usize,
+    column: usize,
     content: String,
     /// A blank line appeared between the previous content line and this one.
     blank_before: bool,
     /// The first such blank line, which a blank-line error points at.
     blank_line: usize,
+}
+
+impl StreamLine {
+    fn assert_depth(&self, expected: usize) -> Result<(), ParseError> {
+        if self.depth != expected {
+            let reason = if self.depth < expected {
+                "invalid indentation"
+            } else {
+                "over-indented line"
+            };
+            return Err(stream_error(self.number, reason).with_column(self.column));
+        }
+        Ok(())
+    }
+}
+
+fn validate_decode_indent(indent: usize) -> Result<(), ParseError> {
+    if indent == 0 {
+        return Err(stream_error(1, "invalid indentation"));
+    }
+    Ok(())
 }
 
 fn stream_error(line: usize, message: &'static str) -> ParseError {
@@ -135,7 +170,12 @@ fn stream_limit_error(line: usize, message: &'static str, limit: usize) -> Parse
     })
 }
 
-fn stream_count_error(line: usize, expected: usize, found: usize, unit: &'static str) -> ParseError {
+fn stream_count_error(
+    line: usize,
+    expected: DeclaredLength,
+    found: usize,
+    unit: &'static str,
+) -> ParseError {
     ParseError::from(ParseErrorData {
         line,
         message: "array count mismatch",
@@ -172,44 +212,73 @@ struct StreamFieldNode {
 #[derive(Debug, Clone)]
 struct StreamHeader {
     key: Option<String>,
-    length: usize,
+    length: DeclaredLength,
     delimiter: char,
     fields: Option<Vec<StreamFieldNode>>,
     keyed: bool,
     inline: Option<String>,
 }
 
-fn valid_stream_length(segment: &str) -> bool {
-    !segment.is_empty()
-        && segment.chars().all(|c| c.is_ascii_digit())
-        && (segment == "0" || !segment.starts_with('0'))
+/// §6 puts no upper bound on the digit sequence. An unrepresentable
+/// declaration is always unmet, even when the configured limit is usize::MAX.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeclaredLength {
+    Exact(usize),
+    Overflow,
 }
 
-/// Parses one line's content as a header. `Ok(None)` when the content is not
-/// header-shaped at all; `Err` on a malformed header — callers decide the
-/// non-strict fall-through to key-value parsing (§6, §14.2).
-fn parse_stream_header(content: &str, line: usize) -> Result<Option<StreamHeader>, ParseError> {
-    let bracket = match find_unquoted(content, '[', line)? {
+impl DeclaredLength {
+    fn parse(segment: &str, line: usize) -> Result<Self, ParseError> {
+        // Validate the entire token, including any suffix after integer overflow.
+        if segment.is_empty()
+            || (segment.len() > 1 && segment.starts_with('0'))
+            || !segment.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return Err(stream_error(line, "invalid array length"));
+        }
+        Ok(segment.parse::<usize>().map_or(Self::Overflow, Self::Exact))
+    }
+
+    fn exact(self) -> Option<usize> {
+        match self {
+            Self::Exact(value) => Some(value),
+            Self::Overflow => None,
+        }
+    }
+}
+
+impl fmt::Display for DeclaredLength {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exact(value) => write!(f, "{value}"),
+            Self::Overflow => write!(f, "more than {}", usize::MAX),
+        }
+    }
+}
+
+/// §5.2 classifies headers by the first unquoted bracket and colon.
+/// Once recognized, a malformed header is an error in either mode.
+fn parse_stream_header(content: &str, line: usize, extensions: bool) -> Result<Option<StreamHeader>, ParseError> {
+    let bracket = match find_unquoted(content, '[') {
         Some(index) => index,
         None => return Ok(None),
     };
-    if let Some(colon) = find_unquoted(content, ':', line)? {
-        if colon < bracket {
-            return Ok(None);
-        }
+    match find_unquoted(content, ':') {
+        Some(colon) if bracket < colon => {}
+        _ => return Ok(None),
     }
 
     let key_text = &content[..bracket];
-    if !key_text.is_empty() && key_text.ends_with(|c: char| c.is_whitespace()) {
+    if key_text.ends_with([' ', '\t']) {
         return Err(stream_error(
             line,
             "whitespace between key and bracket segment",
         ));
     }
-    let close = match content[bracket..].find(']') {
-        Some(offset) => bracket + offset,
-        None => return Ok(None),
-    };
+    let close = content[bracket..]
+        .find(']')
+        .map(|offset| bracket + offset)
+        .ok_or_else(|| stream_error(line, "unterminated bracket segment"))?;
 
     let mut segment = &content[bracket + 1..close];
     let mut keyed = false;
@@ -229,33 +298,13 @@ fn parse_stream_header(content: &str, line: usize) -> Result<Option<StreamHeader
         delimiter = segment.chars().last().unwrap();
         segment = &segment[..segment.len() - 1];
     }
-    if !valid_stream_length(segment) {
-        return Err(stream_error(line, "invalid array length"));
-    }
-    let length: usize = segment
-        .parse()
-        .map_err(|_| stream_error(line, "invalid array length"))?;
+    let length = DeclaredLength::parse(segment, line)?;
 
     let mut rest = &content[close + 1..];
     let mut fields = None;
     if rest.starts_with('{') {
         let end_brace = match_stream_brace(rest, line)?;
-        let field_text = &rest[1..end_brace];
-        // A comma inside a quoted field name (`"a,b"`) is content, not a separator.
-        let field_delimiter = if delimiter != ','
-            && find_unquoted(field_text, ',', line)?.is_some()
-            && (field_text.contains('[') || field_text.contains('{'))
-        {
-            ','
-        } else {
-            delimiter
-        };
-        fields = Some(parse_stream_field_list(
-            field_text,
-            field_delimiter,
-            delimiter,
-            line,
-        )?);
+        fields = Some(parse_stream_field_list(&rest[1..end_brace], delimiter, line, extensions, None)?);
         rest = &rest[end_brace + 1..];
     }
     if keyed && fields.is_none() {
@@ -274,7 +323,7 @@ fn parse_stream_header(content: &str, line: usize) -> Result<Option<StreamHeader
     let key = if key_text.is_empty() {
         None
     } else {
-        Some(parse_key(key_text, line)?.0)
+        Some(decode_stream_key(key_text, line)?)
     };
     Ok(Some(StreamHeader {
         key,
@@ -324,19 +373,22 @@ fn match_stream_brace(text: &str, line: usize) -> Result<usize, ParseError> {
     Err(stream_error(line, "malformed tabular header fields"))
 }
 
-/// Byte index just past the closing quote of a leading quoted token.
-fn stream_closing_quote(text: &str, line: usize) -> Result<usize, ParseError> {
-    let mut skip_next = false;
-    for (i, ch) in text.char_indices().skip(1) {
-        if skip_next {
-            skip_next = false;
-            continue;
+/// Preserve first-line error ordering for incomplete quoted object values.
+fn check_stream_value_quote(text: &str, line: usize) -> Result<(), ParseError> {
+    let token = text.trim_start_matches(' ').as_bytes();
+    if token.first() != Some(&b'"') {
+        return Ok(());
+    }
+    let mut i = 1;
+    while i < token.len() {
+        let Some(offset) = memchr::memchr2(b'"', b'\\', &token[i..]) else {
+            break;
+        };
+        i += offset;
+        if token[i] == b'"' {
+            return Ok(());
         }
-        match ch {
-            '\\' => skip_next = true,
-            '"' => return Ok(i + ch.len_utf8()),
-            _ => {}
-        }
+        i += 2;
     }
     Err(unterminated_string(line))
 }
@@ -374,7 +426,7 @@ fn assert_no_duplicate_stream_fields(
 /// Splits on the active delimiter, quote-aware, preserving empty tokens and
 /// trimming exactly U+0020 around each token (§11.2). Content that trims to
 /// nothing is zero cells.
-fn split_stream_cells(content: &str, delimiter: char, _line: usize) -> Vec<&str> {
+fn split_stream_cells(content: &str, delimiter: char) -> Vec<&str> {
     if trim_u0020(content).is_empty() {
         return Vec::new();
     }
@@ -467,14 +519,6 @@ impl<R: BufRead> StreamReader<R> {
             }
             text = text.strip_suffix('\r').unwrap_or(text);
             text = text.trim_end_matches(' ');
-            // Blank means empty once trailing spaces are gone: only U+0020 is
-            // trimmed (§12), so NBSP, U+3000 or a tab still carry content.
-            if text.is_empty() {
-                if self.blank_pending == 0 {
-                    self.blank_pending = number;
-                }
-                continue;
-            }
             if is_comment_line(text) {
                 continue;
             }
@@ -495,8 +539,13 @@ impl<R: BufRead> StreamReader<R> {
                 }
                 offset += character.len_utf8();
             }
-            if ctx.indent_size == 0 {
-                return Err(stream_error(number, "invalid indentation"));
+            // A spaces-and-tabs line is blank in tolerant mode (§14.4).
+            // Strict mode has already rejected tabs in the indentation.
+            if offset == text.len() {
+                if self.blank_pending == 0 {
+                    self.blank_pending = number;
+                }
+                continue;
             }
             let mut depth = if spaces % ctx.indent_size == 0 {
                 spaces / ctx.indent_size
@@ -513,6 +562,7 @@ impl<R: BufRead> StreamReader<R> {
             self.lookahead = Some(StreamLine {
                 number,
                 depth,
+                column: offset + 1,
                 content: text[offset..].to_owned(),
                 blank_before: self.blank_pending != 0,
                 blank_line: self.blank_pending,
@@ -525,6 +575,22 @@ impl<R: BufRead> StreamReader<R> {
     fn peek(&mut self, ctx: &StreamCtx) -> Result<Option<StreamLine>, ParseError> {
         self.fill(ctx)?;
         Ok(self.lookahead.clone())
+    }
+
+    // §14.4: only the first content line can move a nested scope deeper.
+    // Its opening depth still determines when the scope ends.
+    fn content_depth(&mut self, minimum: usize, ctx: &StreamCtx) -> Result<usize, ParseError> {
+        self.fill(ctx)?;
+        let Some(first) = &self.lookahead else {
+            return Ok(minimum);
+        };
+        if first.depth <= minimum {
+            return Ok(minimum);
+        }
+        if ctx.strict {
+            first.assert_depth(minimum)?;
+        }
+        Ok(first.depth)
     }
 
     fn take(&mut self, ctx: &StreamCtx) -> Result<StreamLine, ParseError> {
@@ -545,20 +611,19 @@ impl<R: BufRead> StreamReader<R> {
 }
 
 fn is_stream_key_value(content: &str, line: usize) -> Result<bool, ParseError> {
-    Ok(find_unquoted(content, ':', line)?.is_some())
+    let Some(colon) = find_unquoted(content, ':') else {
+        return Ok(false);
+    };
+    check_stream_value_quote(&content[colon + 1..], line)?;
+    Ok(true)
 }
 
 /// §7.4: decoders accept any token as a key; quoted keys unescape per §7.1.
 fn decode_stream_key(token: &str, line: usize) -> Result<String, ParseError> {
-    match parse_key(token, line) {
-        Ok((key, _)) => Ok(key),
-        Err(error) => {
-            if token.starts_with('"') {
-                Err(error)
-            } else {
-                Ok(token.to_owned())
-            }
-        }
+    if token.starts_with('"') {
+        parse_quoted_string(token, line)
+    } else {
+        Ok(token.to_owned())
     }
 }
 
@@ -585,7 +650,9 @@ fn check_header_limits(
     ctx: &StreamCtx,
 ) -> Result<Option<StreamHeader>, ParseError> {
     if let Some(header) = &header {
-        if ctx.max_array_length != 0 && header.length > ctx.max_array_length {
+        if ctx.max_array_length != 0
+            && header.length.exact().map_or(true, |n| n > ctx.max_array_length)
+        {
             return Err(stream_limit_error(
                 line,
                 ARRAY_LENGTH_EXCEEDED,
@@ -606,6 +673,7 @@ fn decode_events_into<R: BufRead, S: EventSink>(
     ctx: &StreamCtx,
     out: &mut S,
 ) -> Result<(), ParseError> {
+    validate_decode_indent(ctx.indent_size)?;
     let mut reader = StreamReader::new(input);
 
     let first = match reader.peek(ctx)? {
@@ -617,7 +685,7 @@ fn decode_events_into<R: BufRead, S: EventSink>(
         Some(line) => line,
     };
     if first.depth != 0 {
-        return Err(stream_error(first.number, "invalid indentation").with_column(first.depth * ctx.indent_size + 1));
+        return Err(stream_error(first.number, "invalid indentation").with_column(first.column));
     }
 
     // Root form discovery (§5).
@@ -631,17 +699,11 @@ fn decode_events_into<R: BufRead, S: EventSink>(
         return expect_stream_end(&mut reader, ctx);
     }
 
-    let mut header_failed = false;
-    let header = match parse_stream_header(&first.content, first.number) {
-        Ok(value) => check_header_limits(value, first.number, ctx)?,
-        Err(error) => {
-            if ctx.strict {
-                return Err(error);
-            }
-            header_failed = true;
-            None
-        }
-    };
+    let header = check_header_limits(
+        parse_stream_header(&first.content, first.number, ctx.extensions)?,
+        first.number,
+        ctx,
+    )?;
 
     if let Some(header) = header {
         if header.key.is_none() {
@@ -655,7 +717,6 @@ fn decode_events_into<R: BufRead, S: EventSink>(
         }
         // fall through to object parsing with this line as the first entry
     } else if !is_stream_key_value(&first.content, first.number)? {
-        let _ = header_failed;
         reader.take(ctx)?;
         if reader.peek(ctx)?.is_none() {
             out.emit(ToonEvent::Primitive {
@@ -681,10 +742,9 @@ fn expect_stream_end<R: BufRead>(
     reader: &mut StreamReader<R>,
     ctx: &StreamCtx,
 ) -> Result<(), ParseError> {
+    // Even in tolerant mode, success here would discard the unread tail.
     if let Some(trailing) = reader.peek(ctx)? {
-        if ctx.strict {
-            return Err(stream_error(trailing.number, "expected end of document"));
-        }
+        return Err(stream_error(trailing.number, "expected end of document"));
     }
     Ok(())
 }
@@ -706,9 +766,7 @@ fn emit_object_from_first<R: BufRead, S: EventSink>(
             None => break,
             Some(line) => line,
         };
-        if line.depth > 0 {
-            return Err(stream_error(line.number, "over-indented line").with_column(line.depth * ctx.indent_size + 1));
-        }
+        line.assert_depth(0)?;
         reader.take(ctx)?;
         let content = line.content.clone();
         emit_entry(reader, &line, &content, 0, ctx, &mut seen, out)?;
@@ -721,11 +779,12 @@ fn emit_object_from_first<R: BufRead, S: EventSink>(
 
 fn emit_object<R: BufRead, S: EventSink>(
     reader: &mut StreamReader<R>,
-    depth: usize,
+    minimum: usize,
     start_line: usize,
     ctx: &StreamCtx,
     out: &mut S,
 ) -> Result<(), ParseError> {
+    let depth = reader.content_depth(minimum, ctx)?;
     out.emit(ToonEvent::StartObject { line: start_line })?;
     let mut seen = HashSet::new();
     loop {
@@ -733,12 +792,10 @@ fn emit_object<R: BufRead, S: EventSink>(
             None => break,
             Some(line) => line,
         };
-        if line.depth < depth {
+        if line.depth < minimum {
             break;
         }
-        if line.depth > depth {
-            return Err(stream_error(line.number, "over-indented line").with_column(line.depth * ctx.indent_size + 1));
-        }
+        line.assert_depth(depth)?;
         reader.take(ctx)?;
         let content = line.content.clone();
         emit_entry(reader, &line, &content, depth, ctx, &mut seen, out)?;
@@ -761,48 +818,32 @@ fn emit_entry<R: BufRead, S: EventSink>(
     seen: &mut HashSet<String>,
     out: &mut S,
 ) -> Result<(), ParseError> {
-    let header = match parse_stream_header(content, line.number) {
-        Ok(value) => check_header_limits(value, line.number, ctx)?,
-        Err(error) => {
-            if ctx.strict {
-                return Err(error);
-            }
-            None
-        }
-    };
-
+    let header = check_header_limits(parse_stream_header(content, line.number, ctx.extensions)?, line.number, ctx)?;
     if let Some(header) = header {
-        match &header.key {
-            None => {
-                if ctx.strict {
-                    return Err(stream_error(
-                        line.number,
-                        "keyless header is only valid at the root or as a list item",
-                    ));
-                }
-                // non-strict: fall through to key-value parsing below
-            }
-            Some(key) => {
-                record_stream_key(seen, key, line.number, ctx)?;
-                out.emit(ToonEvent::Key {
-                    key: key.clone(),
-                    line: line.number,
-                })?;
-                let standing = StreamLine {
-                    depth,
-                    ..line.clone()
-                };
-                if header.keyed {
-                    emit_keyed_object(reader, &standing, &header, ctx, out)?;
-                } else {
-                    emit_array(reader, &standing, &header, ctx, out)?;
-                }
-                return Ok(());
-            }
+        let key = header.key.as_ref().ok_or_else(|| {
+            stream_error(
+                line.number,
+                "keyless header is only valid at the root or as a list item",
+            )
+        })?;
+        record_stream_key(seen, key, line.number, ctx)?;
+        out.emit(ToonEvent::Key {
+            key: key.clone(),
+            line: line.number,
+        })?;
+        let standing = StreamLine {
+            depth,
+            ..line.clone()
+        };
+        if header.keyed {
+            emit_keyed_object(reader, &standing, &header, ctx, out)?;
+        } else {
+            emit_array(reader, &standing, &header, ctx, out)?;
         }
+        return Ok(());
     }
 
-    let colon = find_unquoted(content, ':', line.number)?
+    let colon = find_unquoted(content, ':')
         .ok_or_else(|| stream_error(line.number, "missing colon after key"))?;
     let key = decode_stream_key(trim_u0020(&content[..colon]), line.number)?;
     let rest = trim_u0020(&content[colon + 1..]);
@@ -816,9 +857,6 @@ fn emit_entry<R: BufRead, S: EventSink>(
         let child = reader.peek(ctx)?;
         if let Some(child) = child {
             if child.depth > depth {
-                if child.depth != depth + 1 {
-                    return Err(stream_error(child.number, "over-indented line").with_column(child.depth * ctx.indent_size + 1));
-                }
                 return emit_object(reader, depth + 1, child.number, ctx, out);
             }
         }
@@ -853,29 +891,28 @@ fn emit_array<R: BufRead, S: EventSink>(
     out: &mut S,
 ) -> Result<(), ParseError> {
     out.emit(ToonEvent::StartArray {
-        length: info.length,
+        length: info.length.exact().unwrap_or(usize::MAX),
         line: header.number,
     })?;
 
     if let Some(fields) = &info.fields {
         assert_no_duplicate_stream_fields(fields, header.number, ctx)?;
-        if has_complex_stream_fields(fields) {
+        if ctx.extensions && has_complex_stream_fields(fields) {
             return emit_complex_tabular_rows(reader, header, info, fields, ctx, out);
         }
         return emit_tabular_rows(reader, header, info, fields, ctx, out);
     }
 
     if let Some(inline) = &info.inline {
-        let values = split_stream_cells(inline, info.delimiter, header.number);
-        if ctx.strict && values.len() != info.length {
-            record_array_span(ctx, header.number, info.length, values.len(), "items");
-            return Err(stream_count_error(
-                header.number,
-                info.length,
-                values.len(),
-                "inline-form values",
-            ));
-        }
+        let values = split_stream_cells(inline, info.delimiter);
+        check_stream_count(
+            ctx,
+            header.number,
+            info.length,
+            values.len(),
+            "inline-form values",
+            "items",
+        )?;
         for value in values {
             out.emit(ToonEvent::Primitive {
                 value: parse_scalar(value, header.number)?,
@@ -888,7 +925,8 @@ fn emit_array<R: BufRead, S: EventSink>(
         return Ok(());
     }
 
-    // List form: items at depth +1, each `- …` or the bare `-` (§9.4, §10).
+    // Only at item depth does a leading hyphen introduce a list item.
+    let item_depth = reader.content_depth(header.depth + 1, ctx)?;
     let mut items = 0usize;
     loop {
         let line = match reader.peek(ctx)? {
@@ -898,9 +936,7 @@ fn emit_array<R: BufRead, S: EventSink>(
         if line.depth <= header.depth {
             break;
         }
-        if line.depth != header.depth + 1 {
-            return Err(stream_error(line.number, "over-indented line").with_column(line.depth * ctx.indent_size + 1));
-        }
+        line.assert_depth(item_depth)?;
         if !line.content.starts_with("- ") && line.content != "-" {
             break;
         }
@@ -916,10 +952,7 @@ fn emit_array<R: BufRead, S: EventSink>(
     }
 
     let end_line = reader.last_number(header.number);
-    if ctx.strict && items != info.length {
-        record_array_span(ctx, end_line, info.length, items, "rows");
-        return Err(stream_count_error(end_line, info.length, items, "list items"));
-    }
+    check_stream_count(ctx, end_line, info.length, items, "list items", "rows")?;
     out.emit(ToonEvent::EndArray { line: end_line })?;
     Ok(())
 }
@@ -946,15 +979,7 @@ fn emit_list_item<R: BufRead, S: EventSink>(
         return Ok(());
     }
 
-    let header = match parse_stream_header(&trimmed, line.number) {
-        Ok(value) => check_header_limits(value, line.number, ctx)?,
-        Err(error) => {
-            if ctx.strict {
-                return Err(error);
-            }
-            None
-        }
-    };
+    let header = check_header_limits(parse_stream_header(&trimmed, line.number, ctx.extensions)?, line.number, ctx)?;
 
     if let Some(header) = &header {
         if header.key.is_none() {
@@ -962,24 +987,16 @@ fn emit_list_item<R: BufRead, S: EventSink>(
             // item itself; a fields-bearing or keyed one is only valid at the
             // root (§6, §10).
             if header.keyed || header.fields.is_some() {
-                if ctx.strict {
-                    return Err(stream_error(
-                        line.number,
-                        "keyless fields-bearing header is only valid at the root",
-                    ));
-                }
-                out.emit(ToonEvent::Primitive {
-                    value: parse_scalar(&trimmed, line.number)?,
-                    line: line.number,
-                })?;
-                return Ok(());
+                return Err(stream_error(
+                    line.number,
+                    "keyless fields-bearing header is only valid at the root",
+                ));
             }
             return emit_array(reader, line, header, ctx, out);
         }
     }
 
-    let is_object_item = header.as_ref().map(|h| h.key.is_some()).unwrap_or(false)
-        || is_stream_key_value(&trimmed, line.number)?;
+    let is_object_item = header.is_some() || is_stream_key_value(&trimmed, line.number)?;
     if is_object_item {
         // Object as list item: the first field stands at depth d+1 (§10).
         out.emit(ToonEvent::StartObject { line: line.number })?;
@@ -993,9 +1010,7 @@ fn emit_list_item<R: BufRead, S: EventSink>(
             if next.depth != line.depth + 1 {
                 break;
             }
-            if next.content.starts_with("- ") || next.content == "-" {
-                break;
-            }
+            // At field depth a leading hyphen belongs to the key (§5.2).
             reader.take(ctx)?;
             let content = next.content.clone();
             emit_entry(reader, &next, &content, line.depth + 1, ctx, &mut seen, out)?;
@@ -1026,7 +1041,7 @@ fn emit_tabular_rows<R: BufRead, S: EventSink>(
     out: &mut S,
 ) -> Result<(), ParseError> {
     let leaf_count = count_stream_leaves(fields);
-    let row_depth = header.depth + 1;
+    let row_depth = reader.content_depth(header.depth + 1, ctx)?;
     let mut rows = 0usize;
     loop {
         let line = match reader.peek(ctx)? {
@@ -1036,10 +1051,8 @@ fn emit_tabular_rows<R: BufRead, S: EventSink>(
         if line.depth <= header.depth {
             break;
         }
-        if line.depth != row_depth {
-            return Err(stream_error(line.number, "over-indented line").with_column(line.depth * ctx.indent_size + 1));
-        }
-        if !is_stream_row(&line.content, info.delimiter, line.number)? {
+        line.assert_depth(row_depth)?;
+        if !is_stream_row(&line.content, info.delimiter) {
             break;
         }
         reader.take(ctx)?;
@@ -1047,8 +1060,8 @@ fn emit_tabular_rows<R: BufRead, S: EventSink>(
             reader.span_active += 1;
         }
         rows += 1;
-        let cells = split_stream_cells(&line.content, info.delimiter, line.number);
-        assert_stream_count(cells.len(), leaf_count, line.number, "row cells", ctx)?;
+        let cells = split_stream_cells(&line.content, info.delimiter);
+        assert_row_width(cells.len(), leaf_count, line.number, "row cells")?;
         let mut cursor = 0usize;
         emit_row_object(fields, &cells, &mut cursor, line.number, out)?;
     }
@@ -1056,25 +1069,17 @@ fn emit_tabular_rows<R: BufRead, S: EventSink>(
         reader.span_active -= 1;
     }
     let end_line = reader.last_number(header.number);
-    if ctx.strict && rows != info.length {
-        record_array_span(ctx, end_line, info.length, rows, "rows");
-        return Err(stream_count_error(end_line, info.length, rows, "tabular rows"));
-    }
+    check_stream_count(ctx, end_line, info.length, rows, "tabular rows", "rows")?;
     out.emit(ToonEvent::EndArray { line: end_line })?;
     Ok(())
 }
 
 /// Row/key-value disambiguation at row depth (§9.3).
-fn is_stream_row(content: &str, delimiter: char, line: usize) -> Result<bool, ParseError> {
-    let colon = find_unquoted(content, ':', line)?;
-    let colon = match colon {
-        None => return Ok(true),
-        Some(index) => index,
+fn is_stream_row(content: &str, delimiter: char) -> bool {
+    let Some(colon) = find_unquoted(content, ':') else {
+        return true;
     };
-    match find_unquoted(content, delimiter, line)? {
-        None => Ok(false),
-        Some(delim) => Ok(delim < colon),
-    }
+    find_unquoted(content, delimiter).is_some_and(|index| index < colon)
 }
 
 fn emit_row_object<S: EventSink>(
@@ -1092,7 +1097,7 @@ fn emit_row_object<S: EventSink>(
         })?;
         match &field.children {
             None => {
-                let cell = cells.get(*cursor).copied().unwrap_or("");
+                let cell = cells[*cursor];
                 *cursor += 1;
                 out.emit(ToonEvent::Primitive {
                     value: parse_scalar(cell, line)?,
@@ -1123,10 +1128,10 @@ fn emit_keyed_object<R: BufRead, S: EventSink>(
         .expect("keyed header always carries fields");
     assert_no_duplicate_stream_fields(fields, header.number, ctx)?;
     let leaf_count = count_stream_leaves(fields);
-    let entry_depth = header.depth + 1;
     out.emit(ToonEvent::StartObject {
         line: header.number,
     })?;
+    let entry_depth = reader.content_depth(header.depth + 1, ctx)?;
     let mut seen = HashSet::new();
     let mut rows = 0usize;
     loop {
@@ -1137,19 +1142,9 @@ fn emit_keyed_object<R: BufRead, S: EventSink>(
         if line.depth <= header.depth {
             break;
         }
-        if line.depth != entry_depth {
-            return Err(stream_error(line.number, "over-indented line").with_column(line.depth * ctx.indent_size + 1));
-        }
-        let colon = match find_unquoted(&line.content, ':', line.number)? {
-            None => {
-                if ctx.strict {
-                    return Err(stream_error(line.number, "expected a keyed entry row"));
-                }
-                reader.take(ctx)?;
-                continue;
-            }
-            Some(index) => index,
-        };
+        line.assert_depth(entry_depth)?;
+        let colon = find_unquoted(&line.content, ':')
+            .ok_or_else(|| stream_error(line.number, "expected a keyed entry row"))?;
         reader.take(ctx)?;
         if rows == 0 {
             reader.span_active += 1;
@@ -1161,8 +1156,8 @@ fn emit_keyed_object<R: BufRead, S: EventSink>(
             key,
             line: line.number,
         })?;
-        let cells = split_stream_cells(&line.content[colon + 1..], info.delimiter, line.number);
-        assert_stream_count(cells.len(), leaf_count, line.number, "entry row cells", ctx)?;
+        let cells = split_stream_cells(&line.content[colon + 1..], info.delimiter);
+        assert_row_width(cells.len(), leaf_count, line.number, "entry row cells")?;
         let mut cursor = 0usize;
         emit_row_object(fields, &cells, &mut cursor, line.number, out)?;
     }
@@ -1170,25 +1165,22 @@ fn emit_keyed_object<R: BufRead, S: EventSink>(
         reader.span_active -= 1;
     }
     let end_line = reader.last_number(header.number);
-    if ctx.strict && rows != info.length {
-        record_array_span(ctx, end_line, info.length, rows, "rows");
-        return Err(stream_count_error(end_line, info.length, rows, "entry rows"));
-    }
+    check_stream_count(ctx, end_line, info.length, rows, "entry rows", "rows")?;
     out.emit(ToonEvent::EndObject { line: end_line })?;
     Ok(())
 }
 
 // #endregion
 
-fn assert_stream_count(
+// §14.4 makes declared lengths advisory in tolerant mode. Row widths stay exact.
+fn assert_row_width(
     got: usize,
     expected: usize,
     line: usize,
     unit: &'static str,
-    ctx: &StreamCtx,
 ) -> Result<(), ParseError> {
-    if ctx.strict && got != expected {
-        return Err(stream_count_error(line, expected, got, unit));
+    if got != expected {
+        return Err(stream_count_error(line, DeclaredLength::Exact(expected), got, unit));
     }
     Ok(())
 }

@@ -2,6 +2,28 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io::{BufRead, Write};
 
+/// TOON syntax for a document. TOONL has a separate record grammar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ToonProfile {
+    /// Use standard TOON fields without RedDB extension markers.
+    Canonical,
+    /// Preserve historical RedDB input. Encoding extensions remain opt-in.
+    #[default]
+    RedDb,
+}
+
+impl std::str::FromStr for ToonProfile {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "canonical" => Ok(Self::Canonical),
+            "reddb" => Ok(Self::RedDb),
+            _ => Err("Invalid profile. Expected canonical or reddb"),
+        }
+    }
+}
+
 /// Spaces per indentation level unless [`DecodeOptions::indent`] says otherwise.
 pub const DEFAULT_INDENT: usize = 2;
 
@@ -44,6 +66,7 @@ pub struct TruncationReport {
     pub complete: bool,
     pub kind: TruncationKind,
     pub line: Option<usize>,
+    /// Absent if there is no declared count or it exceeds `usize::MAX`.
     pub declared: Option<usize>,
     pub actual: Option<usize>,
     pub message: Option<String>,
@@ -145,7 +168,7 @@ struct ParseErrorData {
 /// decoder: `expected 3 tabular rows, but got 2`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CountMismatch {
-    expected: usize,
+    expected: DeclaredLength,
     found: usize,
     unit: &'static str,
 }
@@ -354,7 +377,7 @@ struct TaggedToonlWriterLane {
 // ---------------------------------------------------------------------------
 
 impl Document {
-    /// Parses a v4.1 document whose root is an object.
+    /// Parses a v4.4 document whose root is an object.
     pub fn parse(input: &str) -> Result<Self, ParseError> {
         Self::parse_with_options(input, &DecodeOptions::default())
     }
@@ -608,7 +631,7 @@ impl Value {
         decode(input)
     }
 
-    /// Decodes TOON v4.1 per spec §5 root-form discovery.
+    /// Decodes TOON v4.4 per spec §5 root-form discovery.
     pub fn parse_with_options(input: &str, options: &DecodeOptions) -> Result<Self, ParseError> {
         decode_with_options(input, options)
     }

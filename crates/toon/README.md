@@ -2,11 +2,12 @@
 
 > **Attribution:** This is RedDB's Rust implementation of TOON - not the original project. The TOON format was created by Johann Schopplich; see the [official repo](https://github.com/toon-format/toon), [toon-format/spec](https://github.com/toon-format/spec), and [toonformat.dev](https://toonformat.dev) for the format spec and original project.
 
-Rust parser, serializer, document model, encode extensions, and TOONL v0.2 stream utilities for TOON v4.1.
+Rust parser, serializer, document model, encode extensions, and TOONL v0.2 stream utilities for TOON v4.4.
 
-TOON v4.1 is the only codec. Every entry point — the suffix-free API and the
-common `Value`, `Document`, and `Array` methods alike — decodes and encodes
-canonical v4.1.
+Set `profile: ToonProfile::Canonical` in `DecodeOptions` and `EncodeOptions`
+for standard TOON. `ToonProfile::RedDb` preserves historical reading by
+default. Existing struct literals can use `..Default::default()` to supply
+the new field. See [Choosing a profile](../../docs/toon-reddb-spec.md#choosing-a-profile).
 
 ```toml
 [dependencies]
@@ -35,16 +36,16 @@ assert!(decode_iter(input).all(|event| event.is_ok()));
 
 Main entry points:
 
-- `decode(input)` and `decode_with_options(input, options)` parse any v4.1 root value.
+- `decode(input)` and `decode_with_options(input, options)` parse any v4.4 root value.
 - `decode_reader(reader)` and `decode_reader_with_options(reader, options)` accept `BufRead` input.
 - `decode_iter(input)` and `decode_event_reader(reader, options)` lazily yield positioned events.
-- `encode(value)` and `encode_with_options(value, options)` emit canonical v4.1.
+- `encode(value)` and `encode_with_options(value, options)` emit canonical v4.4.
 - `DecodeOptions`, `EncodeOptions`, `DecodeError`, and `EncodeError` are the option and error surfaces.
-- `Value::parse_toon`, `Document::parse`, and the common canonical-output methods delegate to those v4.1 entry points.
+- `Value::parse_toon`, `Document::parse`, and the common canonical-output methods delegate to those v4.4 entry points.
 - `Document::parse(input)` and `Document::parse_with_options(input, &options)` require an object root.
 - `Value::from_json_str(input)` and `Value::from_json_value(value)` convert JSON into the same model.
-- `to_canonical_toon()` emits canonical v4.1.
-- `to_toon_with_options(options)` emits canonical v4.1 plus any requested extensions.
+- `to_canonical_toon()` emits canonical v4.4.
+- `to_toon_with_options(options)` emits canonical v4.4 plus any requested extensions.
 - `try_to_canonical_toon()` and `try_to_toon_with_options(options)` return `EncodeError`.
 - `to_json_value()` and `to_json_string(compact)` convert back to `serde_json`.
 
@@ -79,7 +80,7 @@ Build with `default-features = false` to drop the `serde` dependency.
 
 ## Parse Options
 
-Strict mode is on by default and enforces the hardened v4.1 error checklist.
+Strict mode is on by default and enforces the hardened v4.4 error checklist.
 
 ```rust
 use reddb_io_toon::{decode, decode_with_options, DecodeOptions};
@@ -122,6 +123,17 @@ such as model output: total bytes, the length an array header declares, and the
 keys of one object or tabular field list. `0`, the default, means unlimited.
 `decode_reader_with_options` stops reading one byte past `max_input_bytes`.
 
+TOON 4.4 allows a header count with more digits than fit in `usize`.
+With `strict: false`, `a[99999999999999999999]: 1` decodes to `{"a":[1]}`.
+Strict decoding reports `ErrorKind::LengthMismatch`. Any nonzero
+`max_array_length` rejects an out-of-range count as `ErrorKind::InputLimit`
+in either mode. Leading zeros, signs and non-digits still fail syntax checks.
+
+`ToonEvent::StartArray.length` stays a `usize` and saturates at `usize::MAX`.
+Count the items through `EndArray` to obtain the actual length. Never reserve
+storage based on the hint. A strict truncation report leaves `declared` as
+`None` for an unrepresentable count and retains `actual` and the source line.
+
 Every `DecodeError` reports `line()`, a stable `kind()` shared with the
 TypeScript decoder's `kind` (`ErrorKind::Syntax`, `Indentation`,
 `LengthMismatch`, `DuplicateKey`, `DepthLimit`, `InputLimit`, `Io`), the
@@ -160,13 +172,13 @@ bytes.
 
 ## Encode options
 
-`EncodeOptions::default()` preserves canonical TOON v4.1. The common value
+`EncodeOptions::default()` preserves canonical TOON v4.4. The common value
 methods accept the same `EncodeOptions` and delegate to the same encoder — there
 is no second option shape to convert from. Extension fallbacks are lossless.
 
 ## Canonical nested and keyed tables
 
-Nested field groups and keyed tabular form are released v4.1 features, not
+Nested field groups and keyed tabular form are released v4.4 features, not
 RedDB extensions. Eligible values use them automatically on the canonical
 path. The `nested_tabular_headers` and `keyed_map_collapse` fields are
 deprecated no-ops; they cannot disable or enable official syntax.
@@ -196,7 +208,7 @@ Ineligible shapes fall back losslessly to the corresponding canonical list or
 object form. The design-history proposals record how the repository reached
 [nested field groups](../../docs/proposals/nested-tabular-headers.md) and
 [keyed tabular form](../../docs/proposals/keyed-map-collapse.md); the upstream
-v4.1 specification now governs both.
+v4.4 specification now governs both.
 
 ## `primitive_array_columns`
 

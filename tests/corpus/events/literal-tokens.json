@@ -1,0 +1,39 @@
+[
+  {
+    "name": "bare-root-quote-shields-syntax",
+    "input": "k\"x[2]: 1,2",
+    "events": [
+      { "type": "primitive", "value": "k\"x[2]: 1,2", "line": 1 }
+    ]
+  },
+  {
+    "name": "literal-key-and-quoted-control",
+    "input": "a\"b:c\"d: \"x\u0001y\"\nb\t: 2",
+    "events": [
+      { "type": "startObject", "line": 1 },
+      { "type": "key", "key": "a\"b:c\"d", "line": 1 },
+      { "type": "primitive", "value": "x\u0001y", "line": 1 },
+      { "type": "key", "key": "b\t", "line": 2 },
+      { "type": "primitive", "value": 2, "line": 2 },
+      { "type": "endObject", "line": 2 }
+    ]
+  },
+  {
+    "name": "nonstrict-tabular-span",
+    "input": "r[1|]{a|b}:\n  ok|x\"|y:z",
+    "strict": false,
+    "events": [
+      { "type": "startObject", "line": 1 },
+      { "type": "key", "key": "r", "line": 1 },
+      { "type": "startArray", "length": 1, "line": 1 },
+      { "type": "startObject", "line": 2 },
+      { "type": "key", "key": "a", "line": 2 },
+      { "type": "primitive", "value": "ok", "line": 2 },
+      { "type": "key", "key": "b", "line": 2 },
+      { "type": "primitive", "value": "x\"|y:z", "line": 2 },
+      { "type": "endObject", "line": 2 },
+      { "type": "endArray", "line": 2 },
+      { "type": "endObject", "line": 2 }
+    ]
+  }
+]

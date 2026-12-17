@@ -27,7 +27,9 @@ try {
   execFileSync('mkdir', ['-p', project]);
   writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'rpc-smoke', private: true, type: 'module' }));
   const tarballs = readdirSync(packs).map((file) => join(packs, file));
-  execFileSync('npm', ['install', '--no-audit', '--no-fund', '--omit=peer', ...tarballs], {
+  // The codec is a required peer as well as an explicit tarball. npm can
+  // drop it with --omit=peer. Only the optional WebSocket adapter is unused.
+  execFileSync('npm', ['install', '--no-audit', '--no-fund', '--omit=optional', ...tarballs], {
     cwd: project,
     stdio: ['ignore', 'ignore', 'inherit'],
   });

@@ -1,7 +1,9 @@
 []{ts,level,msg}:
 "2026-07-14T03:00:00Z",info,boot
 "2026-07-14T03:00:02Z",error,"disk full"
-[=2]
+[~]{ts,level,msg}:
+"2026-07-14T04:00:00Z",info,resume
+[=3]
 [|]{name|value}:
 cpu|0.93
 mem|0.71
@@ -19,5 +21,3 @@ mem|0.71
 audit:u1,delete
 metric:cpu,0.93
 audit:u2,login
-[~]{ts,level,msg}:
-"2026-07-14T04:00:00Z",info,resume

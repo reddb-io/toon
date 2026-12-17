@@ -14,7 +14,7 @@ pub fn detect_truncation_with_options(
         return TruncationReport::truncated(
             TruncationKind::ArrayLengthMismatch,
             span.line,
-            Some(span.declared),
+            span.declared.exact(),
             Some(span.actual),
             format!(
                 "declared {} {} but received {}",

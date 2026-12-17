@@ -1,4 +1,4 @@
-# TOON v4.1 sample — full-line comment lines (§5.1) are stripped by decoders
+# TOON v4.4 sample (RedDB profile) — full-line comment lines (§5.1) are stripped by decoders
 # and never emitted by encoders; only spaces may precede the leading '#'.
 id: 123
 name: Ada Lovelace

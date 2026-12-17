@@ -79,6 +79,7 @@ export function runCliProcess(argv, options = {}) {
 
 function stdinChunks(input) {
   if (input === undefined) return []
+  if (Array.isArray(input)) return input
   if (typeof input === 'string') return [new TextEncoder().encode(input)]
   return [input]
 }

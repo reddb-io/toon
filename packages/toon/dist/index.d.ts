@@ -1,11 +1,12 @@
 /**
- * @reddb-io/toon — TOON v4.1 encoder/decoder and TOONL v0.2 streaming, in
+ * @reddb-io/toon — TOON v4.4 encoder/decoder and TOONL v0.2 streaming, in
  * dependency-free ESM. The TOON side decodes to (and encodes from) plain JSON
  * values; the TOONL side is built for append-only streams.
  */
 import { decodeValue } from './decode/build.js';
 import { encode } from './encode/serialize.js';
 export { VERSION } from './version.js';
+export type { ToonProfile } from './profile.js';
 export { ToonDecodeError, ToonError, ToonlCursorInvalidationError, ToonlError } from './errors.js';
 export type { ToonErrorKind } from './errors.js';
 export { DEFAULT_DELIMITER, DEFAULT_INDENT, DEFAULT_MAX_DEPTH, DELIMITERS } from './constants.js';

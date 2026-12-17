@@ -138,32 +138,32 @@ test('GitHub Actions jobs depend only on jobs declared by their workflow', () =>
   }
 })
 
-test('release publication waits for drift and exact-commit CI gates', () => {
+test('publication requires a release plan, its artifacts and an enabled non-preview run', () => {
   const release = text(root, '.github/workflows/release.yml')
   const { dependencies } = workflowDependencies(release)
   const dependencyNames = (job) =>
     dependencies.filter((entry) => entry.job === job).map((entry) => entry.dependency)
 
+  // #445 moved full CI and drift to independent, manual workflows.
   for (const job of ['publish-github', 'publish-cargo', 'publish-npm', 'publish-vscode']) {
-    assert.deepEqual(
-      dependencyNames(job).filter((name) => ['upstream-drift', 'verify-ci'].includes(name)),
-      ['upstream-drift', 'verify-ci'],
-      `${job} must wait for every prepublication gate`,
-    )
+    assert.ok(dependencyNames(job).includes('plan'), job)
+    const section = release.split(`\n  ${job}:\n`)[1].split(/\n  [\w-]+:\n/)[0]
+    assert.match(section, /!inputs\.preview_platforms/, job)
+    assert.match(section, /needs\.plan\.outputs\.should_skip != 'true'/, job)
   }
+  assert.deepEqual(dependencyNames('publish-github'), ['plan', 'build', 'build-vsix'])
   assert.deepEqual(
     dependencyNames('verify-public').filter((name) => name.startsWith('publish-')),
     ['publish-github', 'publish-cargo', 'publish-npm'],
   )
-  assert.match(release, /upstream-drift:[\s\S]*?if: needs\.plan\.outputs\.should_skip != 'true'/)
-  assert.match(release, /verify-ci:[\s\S]*?if: needs\.plan\.outputs\.should_skip != 'true'/)
+  assert.deepEqual(dependencyNames('finalize-closure'), ['plan', 'verify-public'])
 })
 
 test('the VS Code extension publishes the released .vsix on stable tags only', () => {
   const release = text(root, '.github/workflows/release.yml')
   const job = release.match(/\n  publish-vscode:\n([\s\S]*?)\n  [a-z-]+:\n/)?.[1]
   assert.ok(job, 'release.yml must declare publish-vscode')
-  assert.match(job, /needs: \[plan, build-vsix, upstream-drift, verify-ci\]/)
+  assert.match(job, /needs: \[plan, build-vsix\]/)
   assert.match(job, /release_channel == 'stable'/)
   assert.match(job, /sha256sum -c reddb-toon\.vsix\.sha256/)
   for (const [secret, command] of [
@@ -311,26 +311,27 @@ test('CI, automatic release, and manual release use the TypeScript-aware version
   assert.doesNotMatch(releaseSurface, /packages\/toon\/src\/version\.js/)
 })
 
-test('main pushes invoke only the automatic release controller', () => {
+test('the controller requires manual dispatch and release pushes are limited to tags', () => {
   const automatic = text(root, '.github/workflows/auto-release.yml')
   const release = text(root, '.github/workflows/release.yml')
   const automaticTrigger = automatic.slice(0, automatic.indexOf('\npermissions:'))
   const releaseTrigger = release.slice(0, release.indexOf('\npermissions:'))
 
-  assert.match(automaticTrigger, /push:\s*\n\s+branches:\s*\n\s+- main/)
+  assert.match(automaticTrigger, /workflow_dispatch:/)
+  assert.doesNotMatch(automaticTrigger, /^  (?:push|schedule|pull_request):/m)
   assert.doesNotMatch(releaseTrigger, /branches:\s*\n\s+- main/)
-  assert.match(releaseTrigger, /push:\s*\n\s+tags:\s*\n\s+- 'v\*\.\*\.\*'/)
+  assert.match(releaseTrigger, /push:\s*\n\s+tags: \["v\*\.\*\.\*"\]/)
   assert.doesNotMatch(release, /refs\/heads\/main/)
   assert.match(releaseTrigger, /workflow_dispatch:/)
   assert.match(release, /options:\s*\n\s+- stable\s*\n\s+- next/)
 })
 
-test('stable releases document v4.1 and close only after public clean-room verification', () => {
+test('stable releases document v4.4 and close only after public clean-room verification', () => {
   const automatic = text(root, '.github/workflows/auto-release.yml')
   const manual = text(root, '.github/workflows/release.yml')
 
   for (const heading of [
-    'TOON v4.1 checkpoint',
+    'TOON v4.4 checkpoint',
     'API cutovers',
     'Extension policy',
     'Migration',
@@ -339,8 +340,10 @@ test('stable releases document v4.1 and close only after public clean-room verif
     assert.match(manual, new RegExp(`## ${heading}`))
   }
 
-  assert.match(manual, /name: Capture release-time upstream drift/)
-  assert.match(manual, /name: Verify exact-commit CI/)
+  const drift = text(root, '.github/workflows/upstream-drift.yml')
+  assert.match(drift, /workflow_dispatch:/)
+  assert.match(drift, /node scripts\/upstream-drift\.mjs/)
+  assert.doesNotMatch(manual, /The release-time upstream-drift report is attached/)
   assert.match(manual, /name: Verify public artifacts from clean consumers/)
   for (const packageName of ['toon']) {
     assert.match(manual, new RegExp(`"@reddb-io/${packageName}@\\$\\{VERSION\\}"`))
@@ -357,7 +360,7 @@ test('RPC packages and crates graduate behind their gates', () => {
   const release = text(root, '.github/workflows/release.yml')
   const ci = text(root, '.github/workflows/ci.yml')
 
-  // The RPC gates run in CI, so the exact-commit CI gate holds every release to them.
+  // RPC validation is part of the manually dispatched full CI suite.
   const gates = ci.match(/\n  rpc-gates:\n([\s\S]*?)(?:\n  [a-z-]+:\n|$)/)?.[1]
   assert.ok(gates, 'ci.yml must run the RPC gates')
   for (const step of [
@@ -440,7 +443,7 @@ test('automatic release dispatch recovers the exact untagged v4.1 release commit
   assert.match(automatic, /closure_spec=203/)
 })
 
-test('stable release dispatches and watches uniquely correlated CI on the exact release commit', () => {
+test('manual CI and publication honor the selected commit and remain independently dispatchable', () => {
   const ci = text(root, '.github/workflows/ci.yml')
   const release = text(root, '.github/workflows/release.yml')
 
@@ -453,10 +456,12 @@ test('stable release dispatches and watches uniquely correlated CI on the exact 
   )
   assert.match(release, /release_sha:\s*\n\s+description: Exact commit to release/)
   assert.match(release, /release_sha: \$\{\{ steps\.plan\.outputs\.release_sha \}\}/)
-  assert.match(release, /CORRELATION="release-\$\{RELEASE_SHA\}-\$\{GITHUB_RUN_ID\}-\$\{GITHUB_RUN_ATTEMPT\}"/)
-  assert.match(release, /-f release_sha="\$RELEASE_SHA" -f correlation="\$CORRELATION"/)
-  assert.match(release, /select\(\.displayTitle == \\"CI \$\{CORRELATION\}\\"\)/)
-  assert.match(release, /gh run watch "\$CI_RUN" --repo "\$REPO" --exit-status/)
+  assert.doesNotMatch(ci, /^  (?:push|schedule|pull_request):/m)
+  assert.doesNotMatch(release, /gh workflow run (?:ci|upstream-drift)\.yml/)
+  for (const job of ['build', 'build-vsix', 'publish-github', 'publish-cargo', 'publish-npm']) {
+    const section = release.split(`\n  ${job}:\n`)[1].split(/\n  [\w-]+:\n/)[0]
+    assert.match(section, /ref: \$\{\{ needs\.plan\.outputs\.release_sha \}\}/, job)
+  }
   assert.match(release, /target_commitish: \$\{\{ needs\.plan\.outputs\.release_sha \}\}/)
   assert.doesNotMatch(release, /RELEASE_SHA: \$\{\{ github\.sha \}\}/)
 })

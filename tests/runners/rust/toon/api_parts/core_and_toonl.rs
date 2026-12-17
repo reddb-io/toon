@@ -120,8 +120,14 @@ fn an_indent_of_zero_is_rejected_rather_than_dividing_by_zero() {
         ..DecodeOptions::default()
     };
 
-    let error = Value::parse_with_options("a: 1\n", &options).expect_err("no zero-width level");
-    assert_eq!(error.to_string(), "line 1: invalid indentation");
+    for input in ["", "a: 1\n"] {
+        let error = Value::parse_with_options(input, &options).expect_err("no zero-width level");
+        assert_eq!(error.to_string(), "line 1: invalid indentation");
+    }
+    let mut reader = std::io::Cursor::new(b"a: 1\n");
+    let error = reddb_io_toon::decode_reader_with_options(&mut reader, &options).unwrap_err();
+    assert_eq!(error.reason(), "invalid indentation");
+    assert_eq!(reader.position(), 0);
 }
 
 #[test]
@@ -163,21 +169,18 @@ fn non_strict_mode_tolerates_off_grid_indentation_and_resolves_duplicates_last_w
 }
 
 #[test]
-fn non_strict_mode_keeps_a_malformed_header_as_a_literal_key() {
+fn non_strict_mode_requires_quotes_for_literal_header_keys() {
     let options = DecodeOptions {
         strict: false,
         ..DecodeOptions::default()
     };
 
-    let value = Value::parse_with_options("foo[2]extra: a,b\n", &options)
-        .expect("literal key");
-    assert_eq!(value.to_json_value(), json!({"foo[2]extra": "a,b"}));
-
-    // A root line that opens with a bracket but is not a header falls through
-    // to the same key-value reading.
-    let root = Value::parse_with_options("[bad]: 1\n", &options)
-        .expect("literal key at root");
-    assert_eq!(root.to_json_value(), json!({"[bad]": 1}));
+    for input in ["foo[2]extra: a,b\n", "[bad]: 1\n"] {
+        Value::parse_with_options(input, &options).expect_err("malformed header");
+    }
+    let quoted = Value::parse_with_options("\"foo[2]extra\": a,b\n\"[bad]\": 1\n", &options)
+        .expect("quoted literal keys");
+    assert_eq!(quoted.to_json_value(), json!({"foo[2]extra": "a,b", "[bad]": 1}));
 }
 
 #[test]

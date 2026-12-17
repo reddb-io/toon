@@ -61,13 +61,13 @@
       "required": ["version", "repository", "revision"],
       "properties": {
         "version": {
-          "const": "4.1.1"
+          "const": "4.4.0"
         },
         "repository": {
           "const": "toon-format/spec"
         },
         "revision": {
-          "const": "62f16b369408180f1faf1cba7da1b46d1f336f12"
+          "const": "d09c3d33e37389345a74bd96981eb96dd9be6c5e"
         }
       }
     },

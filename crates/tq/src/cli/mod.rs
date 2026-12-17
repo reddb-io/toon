@@ -10,6 +10,7 @@ use reddb_io_toon::{
 };
 
 mod args;
+mod catalog_stdio;
 mod jq_check;
 mod output;
 mod toonl_trim;
@@ -52,6 +53,11 @@ fn report_halt(halt: &Halt) -> ExitCode {
 
 fn run() -> Result<(String, ExitCode), String> {
     let args = env::args().skip(1).collect::<Vec<_>>();
+    if args.len() == 1 && args[0] == "--catalog-stdio" {
+        catalog_stdio::serve(io::stdin().lock(), io::stdout().lock())
+            .map_err(|error| error.to_string())?;
+        return Ok((String::new(), ExitCode::SUCCESS));
+    }
     if args
         .first()
         .is_some_and(|arg| arg == "-V" || arg == "--version")
@@ -104,19 +110,35 @@ fn run() -> Result<(String, ExitCode), String> {
     } else {
         options.input_format
     };
-    let values = match input_format {
+    let values = evaluate_document(&input, input_format, &options, &variables)?;
+    let code = output_exit_code(&values, options.exit_status);
+    let output = format_values(&values, &options)?;
+    if options.stats && input_format == Format::Json && options.output_format == Format::Toon {
+        eprint!("{}", format_statistics(&input, &output));
+    }
+    Ok((output, code))
+}
+
+fn evaluate_document(
+    input: &str,
+    input_format: Format,
+    options: &Options,
+    variables: &Variables,
+) -> Result<Vec<Value>, String> {
+    match input_format {
         Format::Json => {
-            let document = Value::from_json_str(&input).map_err(|error| error.to_string())?;
-            crate::query::evaluate(&document, &options.query, &variables)?
+            let document = Value::from_json_str(input).map_err(|error| error.to_string())?;
+            crate::query::evaluate(&document, &options.query, variables)
         }
         Format::Yaml => {
-            let document = parse_yaml_value(&input)?;
-            crate::query::evaluate(&document, &options.query, &variables)?
+            let document = parse_yaml_value(input)?;
+            crate::query::evaluate(&document, &options.query, variables)
         }
         Format::Toon => {
             let document = decode_with_options(
-                &input,
+                input,
                 &DecodeOptions {
+                    profile: options.profile,
                     indent: options.indent_size,
                     strict: options.strict,
                     cyclic_discriminated_arrays: options.cyclic_discriminated_arrays,
@@ -124,20 +146,14 @@ fn run() -> Result<(String, ExitCode), String> {
                 },
             )
             .map_err(|error| error.to_string())?;
-            crate::query::evaluate(&document, &options.query, &variables)?
+            crate::query::evaluate(&document, &options.query, variables)
         }
         Format::Xml => {
-            let document = parse_xml_value(&input)?;
-            crate::query::evaluate(&document, &options.query, &variables)?
+            let document = parse_xml_value(input)?;
+            crate::query::evaluate(&document, &options.query, variables)
         }
         Format::Toonl => unreachable!("TOONL input is handled before reading into a string"),
-    };
-    let code = output_exit_code(&values, options.exit_status);
-    let output = format_values(&values, &options)?;
-    if options.stats && input_format == Format::Json && options.output_format == Format::Toon {
-        eprint!("{}", format_statistics(&input, &output));
     }
-    Ok((output, code))
 }
 
 fn output_exit_code(values: &[Value], enabled: bool) -> ExitCode {
@@ -193,7 +209,13 @@ fn run_check(options: CheckOptions) -> Result<(String, ExitCode), String> {
         None => read_stdin()?,
     };
     let report = match options.input_format {
-        Format::Toon => detect_truncation_with_options(&input, &DecodeOptions::default()),
+        Format::Toon => detect_truncation_with_options(
+            &input,
+            &DecodeOptions {
+                profile: options.profile,
+                ..DecodeOptions::default()
+            },
+        ),
         Format::Toonl => detect_toonl_truncation(&input),
         Format::Json | Format::Xml | Format::Yaml => {
             unreachable!("check rejects non-TOON input")

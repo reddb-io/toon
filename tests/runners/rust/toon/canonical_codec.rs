@@ -233,27 +233,51 @@ fn custom_indent_size_round_trips_through_the_decoder() {
 }
 
 #[test]
-fn zero_indent_matches_the_reference_edges() {
-    let value = Value::from_json_value(json!({ "user": { "name": "Ada" } }));
-    let wire = encode_with_options(
-        &value,
-        EncodeOptions {
-            indent_size: 0,
-            ..EncodeOptions::default()
-        },
-    )
-    .expect("zero-indent encode");
-    assert_eq!(wire, "user:\nname: Ada");
+fn zero_indent_is_rejected_before_encoding_or_emitting_events() {
+    let options = EncodeOptions {
+        indent_size: 0,
+        ..EncodeOptions::default()
+    };
+    for input in [json!({}), json!({ "user": { "name": "Ada" } })] {
+        let error = encode_with_options(&Value::from_json_value(input), options)
+            .expect_err("zero cannot represent nesting");
+        assert_eq!(error.message(), "invalid indentation");
+    }
+    let options = DecodeStreamOptions {
+        indent: 0,
+        strict: false,
+        ..DecodeStreamOptions::default()
+    };
+    for input in ["", "   \n", "name: Ada"] {
+        let mut events = decode_event_stream(input, &options);
+        assert_eq!(
+            events.next().unwrap().unwrap_err().reason(),
+            "invalid indentation"
+        );
+        assert!(events.next().is_none());
+        assert!(!detect_truncation_with_options(input, &options).complete);
+    }
+}
 
-    let error = decode_with_options(
-        "name: Ada",
-        &DecodeStreamOptions {
-            indent: 0,
+#[test]
+fn positive_indent_preserves_nested_values() {
+    let value = Value::from_json_value(json!({ "user": { "name": "Ada" } }));
+    for indent in [1, 2, 4] {
+        let wire = encode_with_options(
+            &value,
+            EncodeOptions {
+                indent_size: indent,
+                ..EncodeOptions::default()
+            },
+        )
+        .expect("positive indent");
+        assert_eq!(wire, format!("user:\n{}name: Ada", " ".repeat(indent)));
+        let options = DecodeStreamOptions {
+            indent,
             ..DecodeStreamOptions::default()
-        },
-    )
-    .expect_err("zero-indent decode rejects non-empty input");
-    assert_eq!(error.reason(), "invalid indentation");
+        };
+        assert_eq!(decode_with_options(&wire, &options).unwrap(), value);
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -86,8 +86,7 @@ fn parse_toonl_header(
         .map_err(ToonlError::from_parse_error)?
         .into_iter()
         .map(|field| {
-            let (field, _) =
-                parse_key(&field, line_number).map_err(ToonlError::from_parse_error)?;
+            let field = parse_toonl_key(&field, line_number).map_err(ToonlError::from_parse_error)?;
             if field.is_empty() {
                 return Err(toonl_error(line_number, "invalid header fields"));
             }
@@ -208,7 +207,7 @@ fn normalize_toonl_header_fields<T: AsRef<str>>(fields: &[T]) -> Result<Vec<Stri
     fields
         .iter()
         .map(|field| {
-            let (field, _) = parse_key(field.as_ref(), 0).map_err(ToonlError::from_parse_error)?;
+            let field = parse_toonl_key(field.as_ref(), 0).map_err(ToonlError::from_parse_error)?;
             if field.is_empty() {
                 return Err(toonl_error(0, "TOONL header requires fields"));
             }
@@ -267,7 +266,7 @@ fn parse_toonl_row(
         return Err(toonl_error(line_number, "row arity mismatch"));
     }
     for cell in &row {
-        parse_scalar(cell, line_number).map_err(ToonlError::from_parse_error)?;
+        parse_toonl_scalar(cell, line_number).map_err(ToonlError::from_parse_error)?;
     }
     Ok(row)
 }
@@ -279,7 +278,7 @@ fn toonl_row_value(fields: &[String], row: &[String], line: usize) -> Result<Val
         .map(|(key, cell)| {
             Ok(Field {
                 key: key.clone(),
-                value: parse_scalar(cell, line).map_err(ToonlError::from_parse_error)?,
+                value: parse_toonl_scalar(cell, line).map_err(ToonlError::from_parse_error)?,
             })
         })
         .collect::<Result<Vec<_>, ToonlError>>()?;
@@ -387,16 +386,6 @@ fn parse_scalar(value: &str, line: usize) -> Result<Value, ParseError> {
         return parse_quoted_string(value, line).map(Value::String);
     }
 
-    if value.contains('"') {
-        return Err(ParseError::from(ParseErrorData {
-            line,
-            message: "invalid quoted string",
-            limit: None,
-            column: None,
-            counts: None,
-        }));
-    }
-
     Ok(match value {
         "true" => Value::Bool(true),
         "false" => Value::Bool(false),
@@ -406,10 +395,28 @@ fn parse_scalar(value: &str, line: usize) -> Result<Value, ParseError> {
     })
 }
 
-fn parse_key(value: &str, line: usize) -> Result<(String, bool), ParseError> {
+// TOONL v0.1/v0.2 retain the v4.1 field and cell grammar.
+fn parse_toonl_quoted(value: &str, line: usize) -> Result<String, ParseError> {
+    if value.bytes().any(|byte| byte < 0x20 && byte != b'\t') {
+        return Err(invalid_quoted_string(line));
+    }
+    parse_quoted_string(value, line)
+}
+
+fn parse_toonl_scalar(value: &str, line: usize) -> Result<Value, ParseError> {
+    if value.starts_with('"') {
+        return parse_toonl_quoted(value, line).map(Value::String);
+    }
+    if value.contains('"') {
+        return Err(invalid_quoted_string(line));
+    }
+    parse_scalar(value, line)
+}
+
+fn parse_toonl_key(value: &str, line: usize) -> Result<String, ParseError> {
     let value = trim_u0020(value);
     if value.starts_with('"') {
-        return parse_quoted_string(value, line).map(|key| (key, true));
+        return parse_toonl_quoted(value, line);
     }
     if value.contains('"') || value.contains(char::is_whitespace) {
         return Err(ParseError::from(ParseErrorData {
@@ -420,7 +427,7 @@ fn parse_key(value: &str, line: usize) -> Result<(String, bool), ParseError> {
             counts: None,
         }));
     }
-    Ok((value.to_owned(), false))
+    Ok(value.to_owned())
 }
 
 fn parse_quoted_string(value: &str, line: usize) -> Result<String, ParseError> {
@@ -429,27 +436,15 @@ fn parse_quoted_string(value: &str, line: usize) -> Result<String, ParseError> {
         return Err(invalid_quoted_string(line));
     }
 
-    // Copies whole runs between the bytes that need attention (the closing
-    // quote, an escape, a C0 control). All of them are ASCII, so every slice
-    // boundary is a UTF-8 character boundary.
+    // Only quotes, escapes and physical line breaks interrupt a literal run.
+    // All three bytes are ASCII, hence UTF-8 slice boundaries (§7.1).
     let mut output = String::with_capacity(value.len());
     let mut run = 1usize;
     let mut index = 1usize;
     while index < bytes.len() {
-        // Jump to the next quote or escape (SIMD memchr); a C0 control in the
-        // skipped span must still be rejected (§7.1), and HTAB is tolerated.
-        let Some(offset) = memchr::memchr2(b'"', b'\\', &bytes[index..]) else {
-            if bytes[index..].iter().any(|&byte| byte < 0x20 && byte != b'\t') {
-                return Err(invalid_quoted_string(line));
-            }
+        let Some(offset) = memchr::memchr3(b'"', b'\\', b'\n', &bytes[index..]) else {
             break;
         };
-        if bytes[index..index + offset]
-            .iter()
-            .any(|&byte| byte < 0x20 && byte != b'\t')
-        {
-            return Err(invalid_quoted_string(line));
-        }
         index += offset;
         let byte = bytes[index];
         match byte {
@@ -463,7 +458,7 @@ fn parse_quoted_string(value: &str, line: usize) -> Result<String, ParseError> {
             }
             b'\\' => {
                 output.push_str(&value[run..index]);
-                let escaped = *bytes.get(index + 1).ok_or(invalid_quoted_string(line))?;
+                let escaped = *bytes.get(index + 1).ok_or_else(|| unterminated_string(line))?;
                 index += 2;
                 match escaped {
                     b'"' => output.push('"'),
@@ -480,11 +475,8 @@ fn parse_quoted_string(value: &str, line: usize) -> Result<String, ParseError> {
                 run = index;
                 continue;
             }
-            // Literal HTAB is tolerated; other C0 controls must be escaped (§7.1).
-            byte if byte < 0x20 && byte != b'\t' => return Err(invalid_quoted_string(line)),
-            _ => {}
+            _ => return Err(invalid_quoted_string(line)),
         }
-        index += 1;
     }
 
     Err(unterminated_string(line))
@@ -577,19 +569,16 @@ fn split_delimited(value: &str, delimiter: char, line: usize) -> Result<Vec<Stri
     Ok(values)
 }
 
-fn find_unquoted(value: &str, needle: char, line: usize) -> Result<Option<usize>, ParseError> {
+/// §5.2: an open span shields the rest of the line. Only token decoding
+/// can tell whether the quote starts a token that requires a closing quote.
+fn find_unquoted(value: &str, needle: char) -> Option<usize> {
     if let Some(byte) = ascii_needle(needle) {
         let mut found = None;
-        let unterminated = scan_unquoted_ascii(value, byte, |index| {
+        scan_unquoted_ascii(value, byte, |index| {
             found = Some(index);
             false
         });
-        // A match ends the walk early, as the char walk does, so only a scan
-        // that ran to the end can report an open quote.
-        if found.is_none() && unterminated {
-            return Err(unterminated_string(line));
-        }
-        return Ok(found);
+        return found;
     }
     let mut in_string = false;
     let mut escaped = false;
@@ -603,15 +592,11 @@ fn find_unquoted(value: &str, needle: char, line: usize) -> Result<Option<usize>
         match character {
             '\\' if in_string => escaped = true,
             '"' => in_string = !in_string,
-            character if character == needle && !in_string => return Ok(Some(index)),
+            character if character == needle && !in_string => return Some(index),
             _ => {}
         }
     }
 
-    if in_string || escaped {
-        return Err(unterminated_string(line));
-    }
-
-    Ok(None)
+    None
 }
 
