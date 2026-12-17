@@ -4,6 +4,9 @@ This directory is the canonical source for reproducible TOON efficiency and
 accuracy evidence. Benchmark results belong here, not in the root README or the
 published package READMEs.
 
+See the [tq query catalog prototype](catalog/README.md) for a paired replay of generated
+and reused filters, schema changes, and cost per successful task.
+
 ## Attribution
 
 The benchmark layout and dataset family names are adapted from the upstream
