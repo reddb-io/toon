@@ -13,6 +13,10 @@ export const filters = {
   ids_priority: '[.tasks[] | select(.priority == $priority) | .id]',
   status: '.tasks[] | select(.id == $taskID) | .status',
   priority: '.tasks[] | select(.id == $taskID) | .priority',
+  ids: '[.tasks[] | .id]',
+  ids_task: '[.tasks[] | select(.id == $taskID) | .id]',
+  ids_status_priority: '[.tasks[] | select(.status == $state) | select(.priority == $priority) | .id]',
+  count_status_priority: '[.tasks[] | select(.status == $state) | select(.priority == $priority)] | length',
 }
 
 const examples = [
@@ -26,6 +30,8 @@ const examples = [
     expected: {
       count: 3, count_status: 2, count_priority: 2, ids_status: ['007', 'task_3'],
       ids_priority: ['task_2', 'task_3'], status: 'blocked', priority: 'low',
+      ids: ['007', 'task_2', 'task_3'], ids_task: ['007'],
+      ids_status_priority: ['task_3'], count_status_priority: 1,
     },
   },
   {
@@ -37,6 +43,8 @@ const examples = [
     expected: {
       count: 2, count_status: 1, count_priority: 1, ids_status: ['t-a'],
       ids_priority: ['t-b'], status: 'in_progress', priority: 'high',
+      ids: ['t-b', 't-a'], ids_task: ['t-a'],
+      ids_status_priority: [], count_status_priority: 0,
     },
   },
 ]

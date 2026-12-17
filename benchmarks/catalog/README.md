@@ -4,7 +4,9 @@ This experiment uses the release `tq` executable and canonical JSON/TOON input. 
 
 ## Redcode session tasks
 
-The optional [Redcode adapter](./redcode.mjs) supplies seven reviewed filters. A host binds it to the read-only `tq_tasks` SDK tool with `yield* install(() => taskCatalog({ exe }))` before activating locations. Import `install` from `@opencode/core/tool/plugin/tq-catalog` in a Redcode source checkout containing the companion tool. Use an absolute path to the release binary. Keep one instance per location and use the agent phase as the scope. The adapter never calls a model.
+The current SDK installation exposes one tool, `session_tasks`. An empty object requests the ordinary minimal task list. Optional `id`, `status` and `priority` conditions are combined using AND. Select `view: "count"` or `view: "ids"` for smaller outputs. For instance, `{"status":"blocked","priority":"high","view":"ids"}` uses the reviewed intersection query. ID lookup preserves leading zeros. Each query runs on the current snapshot. An ID lookup with additional conditions checks those fields on the selected row. Empty, duplicate-ID or missing-ID boards are handled locally by the host.
+
+The optional [Redcode adapter](./redcode.mjs) supplies eleven reviewed filters, including those used by the original `tq_tasks` interface. A host binds it to the read-only SDK tool with `yield* install(() => taskCatalog({ exe }))` before activating locations. Import `install` from `@opencode/core/tool/plugin/tq-catalog` in a Redcode source checkout containing the companion tool. Use an absolute path to the release binary. Keep one instance per location and use the agent phase as the scope. The adapter never calls a model.
 
 ```js
 import { taskCatalog } from './benchmarks/catalog/redcode.mjs'
@@ -19,7 +21,7 @@ const result = await catalog.execute({
 if (result.ok) console.log(result.value, result.hit)
 ```
 
-The tool translates typed operations to canonical questions and supplies current rows after permission and phase checks. Empty lists and rows without IDs use the tool's list response. A missing ID returns null. The adapter stores validated templates and recomputes each result. Run `pnpm benchmark:catalog:verify` to exercise the contracts, parameter changes, phase boundaries, persistence and invalidation with the actual binary.
+The tool translates typed operations to canonical questions and supplies current rows after permission and phase checks. The unified tool returns an empty selection for an absent ID. The adapter stores validated templates and recomputes each result. Run `pnpm benchmark:catalog:verify` to exercise the contracts, parameter changes, phase boundaries, persistence and invalidation with the actual binary.
 
 ```sh
 pnpm --filter @reddb-io/toon build

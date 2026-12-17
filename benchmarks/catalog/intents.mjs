@@ -53,6 +53,10 @@ export const taskIntents = [
   ['ids_priority', ['string'], 'List session task IDs with priority $priority'],
   ['status', 'string', 'Get session task status for $taskID'],
   ['priority', 'string', 'Get session task priority for $taskID'],
+  ['ids', ['string'], 'List all session task IDs'],
+  ['ids_task', ['string'], 'List session task IDs matching $taskID'],
+  ['ids_status_priority', ['string'], 'List session task IDs with status $state and priority $priority'],
+  ['count_status_priority', 'number', 'Count session tasks with status $state and priority $priority'],
 ].map(([id, output, template]) => ({
   group: 'redcode-tasks', id, output, template, patterns: [pattern(template)],
 }))
