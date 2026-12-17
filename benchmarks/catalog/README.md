@@ -54,6 +54,12 @@ Register trusted checks under `hash(prepare(example).prompt)`. Supply at least t
 
 The schema signature includes all nested fields, primitive types and homogeneous array element shapes. Values, object key order and array length do not alter it. Empty and heterogeneous arrays fail closed because this prototype cannot establish a unique type from them. Schema drift evicts the entire affected group in that scope, including on rollback. Unknown schemas require new fixtures. A change to examples or parameter descriptions invalidates the affected intent. Version and binary fingerprints protect against reuse across incompatible snapshots. One catalog instance serializes concurrent requests. Use one writer per trusted snapshot file. The checksum detects accidental edits and is not an authenticity guarantee.
 
+### Checking parameter changes
+
+Choose examples where a fixed parameter would produce the wrong answer. For the session task filters, the first board asks for blocked, high-priority tasks. The second asks for in-progress, medium-priority tasks. It still contains blocked tasks with medium priority and an in-progress task with high priority. This makes both conditions observable even when the correct intersection is empty.
+
+The regression test keeps a third board outside admission. It checks that a rejected filter can be repaired and reused with new bindings, reversed input order and IDs containing leading zeros. Changing the admission examples invalidates matching stored templates on their next use.
+
 ## Local execution modes
 
 The default `taskCatalog({ exe })` uses the synchronous CLI. Pass `mode: 'async'` for a fresh nonblocking process on each run, or `mode: 'persistent'` for one lazy child per catalog. Both validation and data queries use the selected mode. All three preserve the single ordered queue. This keeps schema changes, checks and admissions ordered even when different sessions submit at once. Each result includes `queueMs` (time waiting for dispatch), `executionMs` (data query only) and `totalMs` (including wait, preparation and checks). Check times are in `attempts[].check.ms`.

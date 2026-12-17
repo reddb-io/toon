@@ -35,15 +35,19 @@ const examples = [
     },
   },
   {
+    // Keep both earlier bindings ("blocked" and "high") present as distractors.
+    // Freezing either one must change the count and the intersection.
     tasks: [
-      { id: 't-b', status: 'completed', priority: 'medium' },
+      { id: 't-b', status: 'blocked', priority: 'medium' },
       { id: 't-a', status: 'in_progress', priority: 'high' },
+      { id: 't-c', status: 'blocked', priority: 'high' },
+      { id: 't-d', status: 'completed', priority: 'high' },
     ],
     args: { taskID: 't-a', state: 'in_progress', priority: 'medium' },
     expected: {
-      count: 2, count_status: 1, count_priority: 1, ids_status: ['t-a'],
+      count: 4, count_status: 1, count_priority: 1, ids_status: ['t-a'],
       ids_priority: ['t-b'], status: 'in_progress', priority: 'high',
-      ids: ['t-b', 't-a'], ids_task: ['t-a'],
+      ids: ['t-b', 't-a', 't-c', 't-d'], ids_task: ['t-a'],
       ids_status_priority: [], count_status_priority: 0,
     },
   },

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { contracts, taskCatalog } from './redcode.mjs'
+import { encode } from '../../packages/toon/dist/index.js'
+import { QueryCatalog } from './catalog.mjs'
+import { contracts, filters, taskCatalog } from './redcode.mjs'
 import { transport } from './transport.mjs'
 import { binary } from './engine.mjs'
 
@@ -72,6 +74,53 @@ test('all session templates admit on JSON, reuse on TOON and return the current 
     assert.equal(next.checks, 0)
     assert.deepEqual(next.value, b.expected)
   }
+})
+
+test('admission rejects frozen bindings before reusing a repaired filter on unseen data', async () => {
+  const fixtures = contracts()
+  const catalog = new QueryCatalog({ fixtures, mode: 'persistent' })
+  const tasks = [
+    { id: 'z', status: 'pending', priority: 'low' },
+    { id: 'a', status: 'pending', priority: 'high' },
+    { id: '007', status: 'completed', priority: 'low' },
+    { id: '002', status: 'pending', priority: 'low' },
+  ]
+  // These filters mention every required variable, but one condition is constant.
+  const cases = [
+    ['count_priority', 'Count session tasks with priority low', 3,
+      '[.tasks[] | select(.priority == "high" and $priority != "")] | length'],
+    ['count_status', 'Count session tasks with status pending', 3,
+      '[.tasks[] | select(.status == "blocked" and $state != "")] | length'],
+    ['count_status_priority', 'Count session tasks with status pending and priority low', 2,
+      '[.tasks[] | select(.status == "blocked" and $state != "") | select(.priority == $priority)] | length'],
+    ['ids_status_priority', 'List session task IDs with status pending and priority low', ['z', '002'],
+      '[.tasks[] | select(.status == "blocked" and $state != "") | select(.priority == $priority) | .id]'],
+  ]
+  try {
+    for (const [id, question, expected, frozen] of cases) {
+      const input = { question, format: 'json', wire: JSON.stringify({ tasks }) }
+      const result = await catalog.execute(input, (prompt, attempt) => {
+        assert.ok(!prompt.includes('007') && !prompt.includes('pending'))
+        return attempt ? filters[id] : frozen
+      })
+      assert.deepEqual(result.attempts.map(({ check }) => [check.ok, check.checks]),
+        [[false, 2], [true, 2]], id)
+      assert.deepEqual(result.value, expected, id)
+      const reused = await catalog.execute({
+        question, format: 'toon', wire: encode({ tasks: tasks.toReversed() }, { profile: 'canonical' }),
+      })
+      assert.equal(reused.hit, true)
+      assert.equal(reused.checks, 0)
+      assert.deepEqual(reused.value, Array.isArray(expected) ? expected.toReversed() : expected, id)
+    }
+    const changed = await catalog.execute({
+      question: 'List session task IDs with status completed and priority low',
+      format: 'json', wire: JSON.stringify({ tasks }),
+    })
+    assert.equal(changed.hit, true)
+    assert.deepEqual(changed.value, ['007'])
+  }
+  finally { await catalog.close() }
 })
 
 test('one location can separate phases, persist filters and reject unknown layouts', async () => {
