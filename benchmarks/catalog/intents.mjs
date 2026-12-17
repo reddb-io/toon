@@ -4,6 +4,9 @@ const slots = {
   department: /[\p{L}][\p{L}-]*/,
   team: /[\p{L}][\p{L}-]*/,
   job: /J[0-9]+/,
+  state: /(?:pending|in_progress|blocked|completed|cancelled)/,
+  priority: /(?:high|medium|low)/,
+  taskID: /[a-zA-Z0-9_-]{1,128}/,
 }
 for (const key of ['minimum', 'years', 'minutes', 'sequence']) slots[key] = /(?:0|[1-9]\d*)/
 
@@ -40,16 +43,31 @@ export const intents = definitions.map(([group, id, output, template, pt]) => ({
   group, id, output, template, pt, patterns: [pattern(template), pattern(pt)],
 }))
 
+// Internal, canonical questions emitted by the Redcode tool. Keep the D13
+// workload inventory separate so its original checks and hashes stay stable.
+export const taskIntents = [
+  ['count', 'number', 'Count session tasks'],
+  ['count_status', 'number', 'Count session tasks with status $state'],
+  ['count_priority', 'number', 'Count session tasks with priority $priority'],
+  ['ids_status', ['string'], 'List session task IDs with status $state'],
+  ['ids_priority', ['string'], 'List session task IDs with priority $priority'],
+  ['status', 'string', 'Get session task status for $taskID'],
+  ['priority', 'string', 'Get session task priority for $taskID'],
+].map(([id, output, template]) => ({
+  group: 'redcode-tasks', id, output, template, patterns: [pattern(template)],
+}))
+const registered = [...intents, ...taskIntents]
+
 export function identify(question) {
   if (typeof question !== 'string' || question.length > 512) return null
   const text = question.normalize('NFC').trim().replace(/\s+/g, ' ')
-  for (const { patterns, ...intent } of intents) {
+  for (const { patterns, ...intent } of registered) {
     for (const re of patterns) {
       const match = re.exec(text)
       if (!match) continue
       const args = {}
       for (const [key, value] of Object.entries(match.groups ?? {})) {
-        if (/^\d+$/.test(value)) {
+        if (key !== 'taskID' && /^\d+$/.test(value)) {
           if (!Number.isSafeInteger(Number(value))) return null
           args[key] = Number(value)
         }

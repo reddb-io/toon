@@ -10,7 +10,7 @@
   "scripts": {
     "benchmark:accuracy": "node benchmarks/accuracy/run.mjs",
     "benchmark:catalog": "node benchmarks/catalog/workload.mjs",
-    "benchmark:catalog:verify": "node --test benchmarks/catalog/catalog.test.mjs",
+    "benchmark:catalog:verify": "node --test benchmarks/catalog/catalog.test.mjs benchmarks/catalog/redcode.test.mjs",
     "benchmark:catalog:replay": "node benchmarks/catalog/replay.mjs",
     "benchmark:accuracy:verify": "node --test benchmarks/accuracy/verify.test.mjs benchmarks/accuracy/pairs.test.mjs benchmarks/accuracy/projections.test.mjs",
     "benchmark:performance": "node benchmarks/performance/run.mjs",

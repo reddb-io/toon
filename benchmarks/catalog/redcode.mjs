@@ -1,0 +1,65 @@
+import { encode } from '../../packages/toon/dist/index.js'
+import { QueryCatalog } from './catalog.mjs'
+import { prepare, hash } from './engine.mjs'
+import { taskIntents } from './intents.mjs'
+
+// Reviewed templates only. An agent supplies an operation and typed value,
+// never a filter, a filename, or a command.
+export const filters = {
+  count: '.tasks | length',
+  count_status: '[.tasks[] | select(.status == $state)] | length',
+  count_priority: '[.tasks[] | select(.priority == $priority)] | length',
+  ids_status: '[.tasks[] | select(.status == $state) | .id]',
+  ids_priority: '[.tasks[] | select(.priority == $priority) | .id]',
+  status: '.tasks[] | select(.id == $taskID) | .status',
+  priority: '.tasks[] | select(.id == $taskID) | .priority',
+}
+
+const examples = [
+  {
+    tasks: [
+      { id: '007', status: 'blocked', priority: 'low' },
+      { id: 'task_2', status: 'pending', priority: 'high' },
+      { id: 'task_3', status: 'blocked', priority: 'high' },
+    ],
+    args: { taskID: '007', state: 'blocked', priority: 'high' },
+    expected: {
+      count: 3, count_status: 2, count_priority: 2, ids_status: ['007', 'task_3'],
+      ids_priority: ['task_2', 'task_3'], status: 'blocked', priority: 'low',
+    },
+  },
+  {
+    tasks: [
+      { id: 't-b', status: 'completed', priority: 'medium' },
+      { id: 't-a', status: 'in_progress', priority: 'high' },
+    ],
+    args: { taskID: 't-a', state: 'in_progress', priority: 'medium' },
+    expected: {
+      count: 2, count_status: 1, count_priority: 1, ids_status: ['t-a'],
+      ids_priority: ['t-b'], status: 'in_progress', priority: 'high',
+    },
+  },
+]
+
+export function contracts() {
+  return Object.fromEntries(taskIntents.map(intent => {
+    const tests = examples.map(({ tasks, args, expected }, i) => ({
+      question: intent.template.replace(/\$(\w+)/g, (_, name) => args[name]),
+      format: i ? 'toon' : 'json',
+      wire: i ? encode({ tasks }, { profile: 'canonical' }) : JSON.stringify({ tasks }),
+      expected: expected[intent.id],
+    }))
+    return [hash(prepare(tests[0]).prompt), tests]
+  }))
+}
+
+// One instance per location. Default to in-memory state. An embedder can pass
+// a distinct trusted snapshot file per location for single-writer persistence.
+export function taskCatalog({ exe, file } = {}) {
+  const catalog = new QueryCatalog({ fixtures: contracts(), exe, file, revision: hash(filters) })
+  return {
+    execute(input) {
+      return catalog.execute(input, () => filters[prepare(input).id])
+    },
+  }
+}

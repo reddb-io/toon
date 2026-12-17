@@ -2,6 +2,25 @@
 
 This experiment uses the release `tq` executable and canonical JSON/TOON input. It does not change the format, decoder or Rust command line. Run from the repository root with the TypeScript package built. Use Node 22.5+ for the benchmark workload, which calls the existing paired-task generator.
 
+## Redcode session tasks
+
+The optional [Redcode adapter](./redcode.mjs) supplies seven reviewed filters. A host binds it to the read-only `tq_tasks` SDK tool with `yield* install(() => taskCatalog({ exe }))` before activating locations. Import `install` from `@opencode/core/tool/plugin/tq-catalog` in a Redcode source checkout containing the companion tool. Use an absolute path to the release binary. Keep one instance per location and use the agent phase as the scope. The adapter never calls a model.
+
+```js
+import { taskCatalog } from './benchmarks/catalog/redcode.mjs'
+
+const catalog = taskCatalog()
+const result = await catalog.execute({
+  question: 'List session task IDs with status blocked',
+  scope: 'build',
+  format: 'json',
+  wire: JSON.stringify({ tasks: [{ id: '007', status: 'blocked', priority: 'high' }] }),
+})
+if (result.ok) console.log(result.value, result.hit)
+```
+
+The tool translates typed operations to canonical questions and supplies current rows after permission and phase checks. Empty lists and rows without IDs use the tool's list response. A missing ID returns null. The adapter stores validated templates and recomputes each result. Run `pnpm benchmark:catalog:verify` to exercise the contracts, parameter changes, phase boundaries, persistence and invalidation with the actual binary.
+
 ```sh
 pnpm --filter @reddb-io/toon build
 cargo build --locked --release -p reddb-io-tq --bin tq
