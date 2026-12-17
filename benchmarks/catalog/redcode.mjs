@@ -63,9 +63,10 @@ export function contracts() {
 
 // One instance per location. Default to in-memory state. An embedder can pass
 // a distinct trusted snapshot file per location for single-writer persistence.
-export function taskCatalog({ exe, file } = {}) {
-  const catalog = new QueryCatalog({ fixtures: contracts(), exe, file, revision: hash(filters) })
+export function taskCatalog({ exe, file, mode } = {}) {
+  const catalog = new QueryCatalog({ fixtures: contracts(), exe, file, mode, revision: hash(filters) })
   return {
+    close: () => catalog.close(),
     execute(input) {
       return catalog.execute(input, () => filters[prepare(input).id])
     },

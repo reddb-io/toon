@@ -3,6 +3,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { binary, hash, prepare, retry, run, validate } from './engine.mjs'
 import { identify } from './intents.mjs'
 import { describeBindings } from './bindings.mjs'
+import { transport } from './transport.mjs'
 
 // One writer per file. The queue prevents an in-flight generation from
 // installing an older schema after another request has replaced it.
@@ -14,8 +15,11 @@ export class QueryCatalog {
   #exe
   #version
   #describe
+  #send
+  #closed = false
 
-  constructor({ fixtures, file, exe = binary(process.cwd()), revision = '1', describe = true }) {
+  constructor({ fixtures, file, exe = binary(process.cwd()), revision = '1', describe = true, mode = 'sync' }) {
+    this.#send = transport(exe, mode)
     this.#describe = describe
     this.#fixtures = structuredClone(fixtures)
     this.#file = file
@@ -48,9 +52,21 @@ export class QueryCatalog {
   // generate receives only the question template, typed variables and schema.
   // Omitting it makes this a lookup-only call, including on schema drift.
   execute({ question, wire, format, scope = 'default' }, generate) {
-    const task = this.#queue.then(() => this.#execute({ question, wire, format, scope }, generate))
+    if (this.#closed) return Promise.reject(new Error('Catalog closed'))
+    const queued = performance.now()
+    const task = this.#queue.then(async () => {
+      const queueMs = performance.now() - queued
+      const result = await this.#execute({ question, wire, format, scope }, generate)
+      return { ...result, queueMs, totalMs: performance.now() - queued }
+    })
     this.#queue = task.catch(() => {})
     return task
+  }
+
+  async close() {
+    this.#closed = true
+    await this.#queue
+    await this.#send?.close?.()
   }
 
   async #execute(input, generate) {
@@ -100,7 +116,7 @@ export class QueryCatalog {
       for (let attempt = 0; attempt <= 1; attempt++) {
         const filter = await generate(prompt, attempt)
         if (typeof filter !== 'string') throw new TypeError('Expected a filter string')
-        const check = validate(this.#exe, request, filter, tests)
+        const check = await validate(this.#exe, request, filter, tests, this.#send)
         detail.attempts.push({ promptHash: hash(prompt), check })
         detail.checks += check.checks
         if (check.ok) {
@@ -112,7 +128,7 @@ export class QueryCatalog {
       if (!entry) return fail('Contract checks failed')
     }
     const start = performance.now()
-    const result = run(this.#exe, request, entry.filter)
+    const result = await run(this.#exe, request, entry.filter, this.#send)
     detail.executionMs = performance.now() - start
     if (!result.ok) {
       if (detail.hit) {

@@ -54,6 +54,12 @@ Register trusted checks under `hash(prepare(example).prompt)`. Supply at least t
 
 The schema signature includes all nested fields, primitive types and homogeneous array element shapes. Values, object key order and array length do not alter it. Empty and heterogeneous arrays fail closed because this prototype cannot establish a unique type from them. Schema drift evicts the entire affected group in that scope, including on rollback. Unknown schemas require new fixtures. A change to examples or parameter descriptions invalidates the affected intent. Version and binary fingerprints protect against reuse across incompatible snapshots. One catalog instance serializes concurrent requests. Use one writer per trusted snapshot file. The checksum detects accidental edits and is not an authenticity guarantee.
 
+## Local execution modes
+
+The default `taskCatalog({ exe })` uses the synchronous CLI. Pass `mode: 'async'` for a fresh nonblocking process on each run, or `mode: 'persistent'` for one lazy child per catalog. Both validation and data queries use the selected mode. All three preserve the single ordered queue. This keeps schema changes, checks and admissions ordered even when different sessions submit at once. Each result includes `queueMs` (time waiting for dispatch), `executionMs` (data query only) and `totalMs` (including wait, preparation and checks). Check times are in `attempts[].check.ms`.
+
+Use a matching release binary. Always `await catalog.close()` in a `finally` block when done. New submissions fail after close starts, pending calls finish, and the child exits on EOF. The experimental `tq --catalog-stdio` pipe accepts one JSON line per request with an integer `id`, a `format` of `json` or `toon`, a `wire` string, an `args` object and a reviewed `filter`. It returns the same ID with CLI `stdout` or an `error`. It parses a fresh document and bindings for every call. The pipe has no network listener or file argument. The parent enforces a five-second deadline and 64 KiB of output, and discards a broken pipe. A new request can start a new worker. The frame limit is 4 MiB including the newline. Use this internal mode only with a trusted catalog. The optional disk snapshot is independent of process lifetime.
+
 ## Replaying an experiment
 
 ```sh

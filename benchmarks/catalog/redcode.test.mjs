@@ -4,6 +4,59 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { contracts, taskCatalog } from './redcode.mjs'
+import { transport } from './transport.mjs'
+import { binary } from './engine.mjs'
+
+test('unknown transports fail instead of quietly changing mode', () => {
+  assert.throws(() => taskCatalog({ mode: 'unknown' }), /Unknown tq execution mode/)
+})
+
+for (const mode of ['async', 'persistent']) {
+  test(mode + ' runs every contract with independent bindings, ordered admission and draining shutdown', async () => {
+    const catalog = taskCatalog({ mode })
+    const inputs = Object.values(contracts()).flat()
+    const pending = inputs.map(input => catalog.execute(input))
+    const closed = catalog.close()
+    await assert.rejects(catalog.execute(inputs[0]), /closed/)
+    const results = await Promise.all(pending)
+    await closed
+    await catalog.close()
+    for (const [i, result] of results.entries()) {
+      assert.equal(result.ok, true, result.reason)
+      assert.deepEqual(result.value, inputs[i].expected)
+      assert.equal(result.hit, i % 2 === 1)
+      assert.equal(result.checks, i % 2 ? 0 : 2)
+      assert.ok(result.queueMs >= 0 && result.totalMs >= result.queueMs + result.executionMs)
+    }
+  })
+
+  test(mode + ' scopes concurrent requests and invalidates old entries on schema drift', async () => {
+    const catalog = taskCatalog({ mode })
+    const input = Object.values(contracts())[0][0]
+    try {
+      const other = { ...input, scope: 'design' }
+      const changed = { ...input, wire: '{"tasks":[]}' }
+      const results = await Promise.all([input, other, input, changed, input, other].map(v => catalog.execute(v)))
+      assert.deepEqual(results.map(r => r.hit), [false, false, true, false, false, true])
+      assert.equal(results[3].invalidated, 1)
+      assert.equal(results[3].ok, false)
+      assert.deepEqual(results[5].value, input.expected)
+    }
+    finally { await catalog.close() }
+  })
+}
+
+test('the persistent pipe rejects malformed input and oversized frames without poisoning the next request', async () => {
+  const send = transport(binary(process.cwd()), 'persistent')
+  const input = { format: 'json', wire: '{"label":"雪"}', args: {}, filter: '.label' }
+  try {
+    assert.equal((await send({ ...input, wire: 'invalid' })).status, 1)
+    assert.equal((await send({ ...input, wire: ' '.repeat(4 * 1024 * 1024) })).status, 1)
+    assert.equal((await send({ ...input, wire: JSON.stringify({ label: 'x'.repeat(65536) }) })).status, 1)
+    assert.equal(JSON.parse((await send(input)).stdout), '雪')
+  }
+  finally { await send.close() }
+})
 
 test('all session templates admit on JSON, reuse on TOON and return the current value', async () => {
   const catalog = taskCatalog()

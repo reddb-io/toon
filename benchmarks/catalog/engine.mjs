@@ -48,7 +48,7 @@ function matches(value, type) {
     && Object.entries(type).every(([k, v]) => matches(value[k], v))
 }
 
-export function run(exe, request, filter) {
+export function run(exe, request, filter, send) {
   const { wire, format, args, output } = request
   const expr = filter.trim()
   const invalid = reason => ({ ok: false, reason })
@@ -60,10 +60,21 @@ export function run(exe, request, filter) {
     if (typeof value === 'string') flags.push('--arg', key, value)
     else flags.push('--argjson', key, JSON.stringify(value))
   }
-  const result = spawnSync(exe, [...flags, expr], {
-    input: wire, encoding: 'utf8', timeout: 5000, maxBuffer: 65536, windowsHide: true, shell: false,
+  const parse = result => parseOutput(result, request, output, invalid)
+  if (send) return send({ wire, format, args, filter: expr, argv: [...flags, expr] }).then(parse)
+  return parse(spawnSync(exe, [...flags, expr], {
+    input: wire, encoding: 'utf8', ...processOptions(),
+  }))
+}
+
+export function processOptions() {
+  return {
+    timeout: 5000, maxBuffer: 65536, windowsHide: true, shell: false,
     env: process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {},
-  })
+  }
+}
+
+function parseOutput(result, request, output, invalid) {
   if (result.error && !['ETIMEDOUT', 'ENOBUFS'].includes(result.error.code)) throw result.error
   if (result.error || result.status !== 0)
     return invalid(String(result.error?.code || result.stderr.trim() || 'tq failed').slice(0, 320))
@@ -77,19 +88,25 @@ export function run(exe, request, filter) {
 }
 
 // Only synthetic contract fixtures are allowed in admission checks, never a live answer key.
-export function validate(exe, request, filter, fixtures) {
+export function validate(exe, request, filter, fixtures, send) {
   if (fixtures.length < 2) throw new Error('Two independent checks required')
   const start = performance.now()
   let checks = 0
-  for (const fixture of fixtures) {
+  function next() {
+    if (checks === fixtures.length) return { ok: true, checks, ms: performance.now() - start }
+    const fixture = fixtures[checks]
     const test = prepare(fixture)
     if (test.prompt !== request.prompt) throw new Error('Fixture contract mismatch')
-    const result = run(exe, test, filter)
-    checks++
-    if (!result.ok || !equal(result.value, fixture.expected))
-      return { ok: false, checks, ms: performance.now() - start, reason: result.reason ?? 'Failed a contract example. Check the logic and variable bindings.' }
+    function accept(result) {
+      checks++
+      if (!result.ok || !equal(result.value, fixture.expected))
+        return { ok: false, checks, ms: performance.now() - start, reason: result.reason ?? 'Failed a contract example. Check the logic and variable bindings.' }
+      return next()
+    }
+    const result = run(exe, test, filter, send)
+    return send ? Promise.resolve(result).then(accept) : accept(result)
   }
-  return { ok: true, checks, ms: performance.now() - start }
+  return next()
 }
 
 export function retry(prompt, filter, reason) {
