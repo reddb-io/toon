@@ -1,6 +1,6 @@
 {
   "name": "@reddb-io/toon",
-  "version": "0.32.0",
+  "version": "0.32.1",
   "description": "TOON v4.4 encoder and decoder, plus TOONL v0.2 append-only streaming. Dependency-free ESM, conformant against the official spec corpus.",
   "type": "module",
   "sideEffects": [

@@ -10,7 +10,7 @@ rust-version.workspace = true
 [dependencies]
 serde_json = "1"
 thiserror = "2"
-reddb-io-toon = { path = "../toon", version = "0.32.0" }
+reddb-io-toon = { path = "../toon", version = "0.32.1" }
 
 [[bin]]
 name = "reddb-io-toon-rpc-gen"
