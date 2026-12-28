@@ -15,12 +15,12 @@ interface NormalizeContext {
   /** 0 disables the guard. */
   maxDepth: number
   /** Containers on the current path; shared (acyclic) references stay legal. */
-  active: WeakSet<object>
+  active?: WeakSet<object>
 }
 
 /** Converts host values to the JSON data model before replacement and encoding. */
 export function normalizeValue(value: unknown, maxDepth = 0): any {
-  return normalizeNested(value, { maxDepth, active: new WeakSet() }, 0)
+  return normalizeNested(value, { maxDepth }, 0)
 }
 
 function normalizeNested(value: unknown, context: NormalizeContext, depth: number): any {
@@ -65,12 +65,13 @@ function normalizeContainer(value: object, context: NormalizeContext, depth: num
     throw toonError(0, `maximum nesting depth exceeded (maxDepth ${context.maxDepth})`)
   }
   if (depth < CYCLE_TRACKING_DEPTH) return normalizeChildren(value, context, depth)
-  if (context.active.has(value)) throw new TypeError('Cannot encode a circular structure')
-  context.active.add(value)
+  const active = context.active ??= new WeakSet()
+  if (active.has(value)) throw new TypeError('Cannot encode a circular structure')
+  active.add(value)
   try {
     return normalizeChildren(value, context, depth)
   } finally {
-    context.active.delete(value)
+    active.delete(value)
   }
 }
 

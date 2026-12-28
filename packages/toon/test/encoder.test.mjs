@@ -16,6 +16,39 @@ test('Map keys must be valid Unicode after string conversion', () => {
   assert.deepEqual(decode(Buffer.from(wire).toString()), { [key]: 1, 2: true })
 })
 
+test('first fields in mixed lists keep table, keyed, matrix and child row indentation', () => {
+  const input = [
+    { people: [{ id: 1, name: 'A' }, { id: 2, name: 'B' }], done: true },
+    { users: { ada: { id: 3 }, bob: { id: 4 } }, count: 2 },
+    { matrix: [[1, 2], [3, 4]], tag: 'x' },
+    { groups: [{ k: 1, items: [{ a: 1 }, { a: 2 }] }, { k: 2, items: [] }] },
+    null,
+  ]
+  const wire = encode(input, { objectArrayColumns: true, delimiter: '|' })
+  assert.equal(wire, [
+    '[5|]:',
+    '  - people[2|]{id|name}:',
+    '      1|A',
+    '      2|B',
+    '    done: true',
+    '  - users[2:|]{id}:',
+    '      ada: 3',
+    '      bob: 4',
+    '    count: 2',
+    '  - matrix[2|]:',
+    '      - [2|]: 1|2',
+    '      - [2|]: 3|4',
+    '    tag: x',
+    '  - groups[2|]{k|items{a}}:',
+    '      1|2',
+    '        1',
+    '        2',
+    '      2|0',
+    '  - null',
+  ].join('\n'))
+  assert.deepEqual(decode(wire), input)
+})
+
 test('decode canonicalizes every negative-zero spelling to positive zero', () => {
   const decoded = decode('values[3]: -0,-0.0,-0e2')
 

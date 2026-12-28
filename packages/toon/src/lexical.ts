@@ -21,6 +21,20 @@ export function splitLines(input) {
   return lines.map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line))
 }
 
+/** Iterates string lines without allocating a whole-document line array. */
+export function* linesFromString(input: string): Generator<string> {
+  let start = 0
+  while (true) {
+    const end = input.indexOf('\n', start)
+    if (end === -1) {
+      yield input.slice(start)
+      return
+    }
+    yield input.slice(start, end)
+    start = end + 1
+  }
+}
+
 function invalidQuotedString(line) {
   return toonError(line, 'invalid quoted string')
 }
@@ -208,20 +222,18 @@ export function splitDelimited(value, delimiter, line) {
 
   const values = []
   let start = 0
-  let index = 0
-
-  while (index < value.length) {
-    const quote = value.indexOf('"', index)
-    const delim = value.indexOf(delimiter, index)
+  let quote = value.indexOf('"')
+  let delim = value.indexOf(delimiter)
+  while (quote !== -1 || delim !== -1) {
     if (delim !== -1 && (quote === -1 || delim < quote)) {
       values.push(trimSpaces(value.slice(start, delim)))
       start = delim + 1
-      index = delim + 1
-    } else if (quote !== -1) {
-      index = skipQuotedRun(value, quote + 1)
-      if (index === -1) throw unterminatedString(line)
+      delim = value.indexOf(delimiter, start)
     } else {
-      break
+      const next = skipQuotedRun(value, quote + 1)
+      if (next === -1) throw unterminatedString(line)
+      quote = value.indexOf('"', next)
+      if (delim !== -1 && delim < next) delim = value.indexOf(delimiter, next)
     }
   }
 

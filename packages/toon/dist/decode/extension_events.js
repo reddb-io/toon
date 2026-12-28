@@ -3,219 +3,172 @@ import { toonError } from '../errors.js';
 import { isTabularRow, parseScalar, splitCells } from '../lexical.js';
 /** Decode a buffered tabular span and expose only JSON-semantic events. */
 export function* emitExtensionRows(fields, lines, length, delimiter, rowDepth, headerLine, options) {
-    const cursor = { index: 0 };
-    yield* emitStructuredRows(length, fields, delimiter, lines, cursor, rowDepth, options, true, headerLine);
+    const reader = new ExtensionReader(lines, delimiter, options);
+    yield* reader.rows(fields, length, 0, rowDepth, headerLine, true);
 }
-function* emitStructuredRows(length, fields, delimiter, lines, cursor, rowDepth, options, root, fallbackLine) {
-    const childTableFields = inferChildTableFields(length, fields, delimiter, lines, cursor.index, rowDepth, options);
-    let rows = 0;
-    while (rows < length) {
-        const line = lines[cursor.index];
-        if (line === undefined || line.depth < rowDepth)
-            break;
-        if (line.depth > rowDepth)
-            throw toonError(line.number, 'invalid indentation');
-        if (line.blankBefore && options.strict)
-            throw toonError(line.blankLine, 'blank line inside array');
-        if (!isTabularRow(line.content, delimiter))
-            break;
-        const cells = splitCells(line.content, delimiter);
-        const state = {
-            cellIndex: 0,
-            nextIndex: cursor.index + 1,
-            flatWidth: leafWidth(fields),
-            childTableFields,
-        };
-        if (root && fields.length === 1 && fields[0].fixedLength !== undefined) {
-            yield* emitFixedList(fields[0], cells, state, line.number);
-        }
-        else {
-            yield { type: 'startObject', line: line.number };
-            yield* emitStructuredFields(fields, cells, line, lines, state, rowDepth + 1, delimiter, options);
-            yield { type: 'endObject', line: line.number };
-        }
-        if (state.cellIndex !== cells.length)
-            throw toonError(line.number, 'array row length mismatch');
-        cursor.index = state.nextIndex;
-        rows++;
+class ExtensionReader {
+    lines;
+    delimiter;
+    options;
+    constructor(lines, delimiter, options) {
+        this.lines = lines;
+        this.delimiter = delimiter;
+        this.options = options;
     }
-    if (rows !== length)
-        throw lengthMismatch(lines, cursor.index, fallbackLine);
-    const next = lines[cursor.index];
-    if (next !== undefined && next.depth >= rowDepth && isTabularRow(next.content, delimiter)) {
-        throw toonError(next.number, 'array length mismatch');
-    }
-}
-function* emitStructuredFields(fields, cells, line, lines, state, childDepth, delimiter, options) {
-    for (let index = 0; index < fields.length; index++) {
-        const field = fields[index];
-        yield { type: 'key', key: field.name, line: line.number };
-        yield* emitStructuredField(field, fields.slice(index + 1), cells, line, lines, state, childDepth, delimiter, options);
-    }
-}
-function* emitStructuredField(field, remainingFields, cells, line, lines, state, childDepth, delimiter, options) {
-    if (field.fixedLength !== undefined) {
-        yield* emitFixedList(field, cells, state, line.number);
-        return;
-    }
-    if (field.listDelimiter !== undefined) {
-        const cell = takeCell(cells, state, line.number);
-        const values = splitCells(cell, field.listDelimiter);
-        yield { type: 'startArray', length: values.length, line: line.number };
-        for (const value of values) {
-            yield { type: 'primitive', value: parseScalar(value, line.number), line: line.number };
-        }
-        yield { type: 'endArray', line: line.number };
-        return;
-    }
-    if (field.children !== undefined) {
-        const flatWidth = leafWidth(field.children);
-        const countCell = cells[state.cellIndex];
-        const count = parseChildCount(countCell);
-        const cellsAfterCount = cells.length - state.cellIndex - 1;
-        const childLine = lines[state.nextIndex];
-        const hasChildRows = childLine !== undefined && childLine.depth === childDepth;
-        const knownChildTable = state.childTableFields?.has(field);
-        const childTable = knownChildTable ?? (count !== undefined &&
-            (hasChildRows || (cells.length !== state.flatWidth &&
-                cellsAfterCount < flatWidth + minimumRowWidth(remainingFields))));
-        if (childTable) {
-            if (!options.objectArrayColumns || count === undefined) {
-                throw toonError(line.number, 'array row length mismatch');
-            }
-            state.cellIndex++;
-            yield { type: 'startArray', length: count, line: line.number };
-            const childCursor = { index: state.nextIndex };
-            yield* emitStructuredRows(count, field.children, delimiter, lines, childCursor, childDepth, options, false, line.number);
-            state.nextIndex = childCursor.index;
-            yield { type: 'endArray', line: lines[state.nextIndex - 1]?.number ?? line.number };
-            return;
-        }
-        yield { type: 'startObject', line: line.number };
-        yield* emitStructuredFields(field.children, cells, line, lines, state, childDepth, delimiter, options);
-        yield { type: 'endObject', line: line.number };
-        return;
-    }
-    const cell = takeCell(cells, state, line.number);
-    yield { type: 'primitive', value: parseScalar(cell, line.number), line: line.number };
-}
-function* emitFixedList(field, cells, state, line) {
-    const length = field.fixedLength;
-    if (state.cellIndex + length > cells.length)
-        throw toonError(line, 'array row length mismatch');
-    yield { type: 'startArray', length, line };
-    for (const cell of cells.slice(state.cellIndex, state.cellIndex + length)) {
-        yield { type: 'primitive', value: parseScalar(cell, line), line };
-    }
-    state.cellIndex += length;
-    yield { type: 'endArray', line };
-}
-function takeCell(cells, state, line) {
-    const cell = cells[state.cellIndex];
-    if (cell === undefined)
-        throw toonError(line, 'array row length mismatch');
-    state.cellIndex++;
-    return cell;
-}
-function inferChildTableFields(length, fields, delimiter, lines, startIndex, rowDepth, options) {
-    const candidates = fields.filter((field) => field.children !== undefined);
-    if (candidates.length === 0)
-        return new Set();
-    if (candidates.length > 12)
-        return undefined;
-    let best;
-    for (let mask = 0; mask < 1 << candidates.length; mask++) {
-        const selected = new Set();
-        candidates.forEach((field, index) => {
-            if ((mask & (1 << index)) !== 0)
-                selected.add(field);
-        });
-        const result = validateRows(length, fields, selected, delimiter, lines, startIndex, rowDepth, options);
-        if (result !== undefined &&
-            (best === undefined || result.consumed > best.consumed ||
-                (result.consumed === best.consumed && selected.size < best.fields.size))) {
-            best = { fields: selected, consumed: result.consumed };
-        }
-    }
-    return best?.fields;
-}
-function validateRows(length, fields, childTableFields, delimiter, lines, startIndex, rowDepth, options) {
-    let index = startIndex;
-    let consumed = 0;
-    try {
+    *rows(fields, length, index, depth, fallbackLine, root = false) {
+        const layout = fields.some(field => field.children)
+            ? this.inferLayout(fields, length, index, depth)?.fields
+            : new Set();
+        const flatWidth = rowWidth(fields);
         for (let row = 0; row < length; row++) {
-            const line = lines[index];
-            if (line === undefined || line.depth !== rowDepth ||
-                (line.blankBefore && options.strict) ||
-                !isTabularRow(line.content, delimiter))
-                return undefined;
-            const result = validateRow(fields, childTableFields, splitCells(line.content, delimiter), delimiter, lines, index + 1, rowDepth + 1, options);
-            if (result === undefined || lines[result.nextIndex]?.depth > rowDepth)
-                return undefined;
-            index = result.nextIndex;
-            consumed += result.consumed;
-        }
-        const next = lines[index];
-        if (next !== undefined && next.depth >= rowDepth && isTabularRow(next.content, delimiter)) {
-            return undefined;
-        }
-    }
-    catch {
-        return undefined;
-    }
-    return { nextIndex: index, consumed };
-}
-function validateRow(fields, childTableFields, cells, delimiter, lines, startIndex, childDepth, options) {
-    let cellIndex = 0;
-    let nextIndex = startIndex;
-    let consumed = 0;
-    for (const field of fields) {
-        if (field.fixedLength !== undefined) {
-            cellIndex += field.fixedLength;
-        }
-        else if (field.children !== undefined) {
-            if (childTableFields.has(field)) {
-                const count = parseChildCount(cells[cellIndex]);
-                if (count === undefined)
-                    return undefined;
-                cellIndex++;
-                const nested = inferChildTableFields(count, field.children, delimiter, lines, nextIndex, childDepth, options);
-                if (nested === undefined)
-                    return undefined;
-                const result = validateRows(count, field.children, nested, delimiter, lines, nextIndex, childDepth, options);
-                if (result === undefined)
-                    return undefined;
-                nextIndex = result.nextIndex;
-                consumed += count + result.consumed;
+            const source = this.lines[index];
+            if (!source || source.depth < depth)
+                throw this.lengthMismatch(index, fallbackLine);
+            const { number: line, content } = source;
+            if (source.depth > depth)
+                throw toonError(line, 'invalid indentation');
+            if (source.blankBefore && this.options.strict)
+                throw toonError(source.blankLine, 'blank line inside array');
+            if (!isTabularRow(content, this.delimiter))
+                throw this.lengthMismatch(index, fallbackLine);
+            const cells = splitCells(content, this.delimiter);
+            const state = {
+                line, cells, cellIndex: 0, nextIndex: index + 1, childDepth: depth + 1,
+                flatWidth, childTableFields: layout,
+            };
+            if (root && fields.length === 1 && fields[0].fixedLength !== undefined) {
+                yield* emitList(fields[0], state);
             }
             else {
-                cellIndex += leafWidth(field.children);
+                yield* this.object(fields, state);
+            }
+            if (state.cellIndex !== cells.length)
+                throw toonError(line, 'array row length mismatch');
+            index = state.nextIndex;
+        }
+        if (this.hasExtraRow(index, depth))
+            throw toonError(this.lines[index].number, 'array length mismatch');
+        return index;
+    }
+    *object(fields, state) {
+        const { line, cells, childDepth } = state;
+        yield { type: 'startObject', line };
+        for (let i = 0; i < fields.length; i++) {
+            const field = fields[i];
+            yield { type: 'key', key: field.name, line };
+            if (field.fixedLength !== undefined || field.listDelimiter !== undefined) {
+                yield* emitList(field, state);
+            }
+            else if (!field.children) {
+                yield { type: 'primitive', value: parseScalar(takeCell(state), line), line };
+            }
+            else {
+                const count = parseChildCount(cells[state.cellIndex]);
+                const childTable = state.childTableFields?.has(field) ?? (count !== undefined && (this.lines[state.nextIndex]?.depth === childDepth || (cells.length !== state.flatWidth &&
+                    cells.length - state.cellIndex - 1 < rowWidth(field.children) + rowWidth(fields.slice(i + 1), true))));
+                if (!childTable) {
+                    yield* this.object(field.children, state);
+                    continue;
+                }
+                if (!this.options.objectArrayColumns || count === undefined) {
+                    throw toonError(line, 'array row length mismatch');
+                }
+                state.cellIndex++;
+                yield { type: 'startArray', length: count, line };
+                state.nextIndex = yield* this.rows(field.children, count, state.nextIndex, childDepth, line);
+                yield { type: 'endArray', line: this.lines[state.nextIndex - 1]?.number ?? line };
             }
         }
-        else {
-            cellIndex++;
-        }
-        if (cellIndex > cells.length)
-            return undefined;
+        yield { type: 'endObject', line };
     }
-    return cellIndex === cells.length ? { nextIndex, consumed } : undefined;
+    inferLayout(fields, length, start, depth) {
+        const candidates = fields.filter(field => field.children !== undefined);
+        if (candidates.length > 12)
+            return undefined;
+        let best;
+        for (let mask = 0; mask < 1 << candidates.length; mask++) {
+            const selected = new Set(candidates.filter((_, index) => mask & (1 << index)));
+            const nextIndex = this.validateRows(fields, selected, length, start, depth);
+            if (nextIndex === undefined)
+                continue;
+            if (!best || nextIndex > best.nextIndex || (nextIndex === best.nextIndex && selected.size < best.fields.size)) {
+                best = { fields: selected, nextIndex };
+            }
+        }
+        return best;
+    }
+    validateRows(fields, tables, length, index, depth) {
+        try {
+            for (let row = 0; row < length; row++) {
+                const line = this.lines[index++];
+                if (!line || line.depth !== depth || (line.blankBefore && this.options.strict) ||
+                    !isTabularRow(line.content, this.delimiter))
+                    return undefined;
+                const cells = splitCells(line.content, this.delimiter);
+                let cell = 0;
+                for (const field of fields) {
+                    if (tables.has(field)) {
+                        const count = parseChildCount(cells[cell++]);
+                        if (count === undefined)
+                            return undefined;
+                        const nested = this.inferLayout(field.children, count, index, depth + 1);
+                        if (!nested)
+                            return undefined;
+                        index = nested.nextIndex;
+                    }
+                    else {
+                        cell += fieldWidth(field);
+                    }
+                    if (cell > cells.length)
+                        return undefined;
+                }
+                if (cell !== cells.length || this.lines[index]?.depth > depth)
+                    return undefined;
+            }
+            return this.hasExtraRow(index, depth) ? undefined : index;
+        }
+        catch {
+            return undefined;
+        }
+    }
+    hasExtraRow(index, depth) {
+        const next = this.lines[index];
+        return next !== undefined && next.depth >= depth && isTabularRow(next.content, this.delimiter);
+    }
+    lengthMismatch(index, fallback) {
+        const line = this.lines[index]?.number ?? this.lines.at(-1)?.number ?? fallback;
+        return toonError(line, 'array length mismatch');
+    }
+}
+function takeCell(state) {
+    const cell = state.cells[state.cellIndex++];
+    if (cell === undefined)
+        throw toonError(state.line, 'array row length mismatch');
+    return cell;
+}
+function* emitList(field, state) {
+    const { line, cells, cellIndex } = state;
+    let values;
+    if (field.fixedLength === undefined) {
+        values = splitCells(takeCell(state), field.listDelimiter);
+    }
+    else {
+        state.cellIndex += field.fixedLength;
+        if (state.cellIndex > cells.length)
+            throw toonError(line, 'array row length mismatch');
+        values = cells.slice(cellIndex, state.cellIndex);
+    }
+    yield { type: 'startArray', length: values.length, line };
+    for (const cell of values)
+        yield { type: 'primitive', value: parseScalar(cell, line), line };
+    yield { type: 'endArray', line };
 }
 function parseChildCount(value) {
     return value !== undefined && /^(0|[1-9][0-9]*)$/.test(value) ? Number(value) : undefined;
 }
-function leafWidth(fields) {
-    return fields.reduce((total, field) => total + fieldWidth(field), 0);
+function rowWidth(fields, minimum = false) {
+    return fields.reduce((width, field) => width + (minimum && field.children ? 1 : fieldWidth(field)), 0);
 }
 function fieldWidth(field) {
-    if (field.fixedLength !== undefined)
-        return field.fixedLength;
-    if (field.children !== undefined)
-        return leafWidth(field.children);
-    return 1;
-}
-function minimumRowWidth(fields) {
-    return fields.reduce((total, field) => total + (field.children === undefined ? fieldWidth(field) : 1), 0);
-}
-function lengthMismatch(lines, index, fallbackLine) {
-    return toonError(lines[index]?.number ?? lines[lines.length - 1]?.number ?? fallbackLine, 'array length mismatch');
+    return field.fixedLength ?? (field.children ? rowWidth(field.children) : 1);
 }

@@ -10,7 +10,7 @@ const SURROGATE_PATTERN = /[\uD800-\uDFFF]/;
 const CYCLE_TRACKING_DEPTH = 32;
 /** Converts host values to the JSON data model before replacement and encoding. */
 export function normalizeValue(value, maxDepth = 0) {
-    return normalizeNested(value, { maxDepth, active: new WeakSet() }, 0);
+    return normalizeNested(value, { maxDepth }, 0);
 }
 function normalizeNested(value, context, depth) {
     if (value === null)
@@ -56,14 +56,15 @@ function normalizeContainer(value, context, depth) {
     }
     if (depth < CYCLE_TRACKING_DEPTH)
         return normalizeChildren(value, context, depth);
-    if (context.active.has(value))
+    const active = context.active ??= new WeakSet();
+    if (active.has(value))
         throw new TypeError('Cannot encode a circular structure');
-    context.active.add(value);
+    active.add(value);
     try {
         return normalizeChildren(value, context, depth);
     }
     finally {
-        context.active.delete(value);
+        active.delete(value);
     }
 }
 function normalizeChildren(value, context, depth) {

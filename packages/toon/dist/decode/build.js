@@ -7,7 +7,7 @@ import { decodeFromLines as decodeEventsFromLines } from './stream.js';
 import { expandCyclicDiscriminatedArrays } from '../cyclic.js';
 import { applyReviver } from './reviver.js';
 import { ToonDecodeError } from '../errors.js';
-import { setKey } from '../lexical.js';
+import { linesFromString, setKey } from '../lexical.js';
 const UNSET = Symbol('unset');
 export function buildValueFromEvents(events) {
     const stack = [];
@@ -29,14 +29,9 @@ export function buildValueFromEvents(events) {
     };
     for (const event of events) {
         switch (event.type) {
-            case 'startObject': {
-                const value = {};
-                attach(value);
-                stack.push(value);
-                break;
-            }
+            case 'startObject':
             case 'startArray': {
-                const value = [];
+                const value = event.type === 'startObject' ? {} : [];
                 attach(value);
                 stack.push(value);
                 break;
@@ -71,17 +66,4 @@ export function decodeValue(input, options) {
         throw new ToonDecodeError(`input exceeds maxInputBytes (${Math.floor(maxInputBytes)})`, { line: 0 });
     }
     return decodeFromLines(linesFromString(input), options);
-}
-/** Iterates string lines without allocating a whole-document line array. */
-function* linesFromString(input) {
-    let start = 0;
-    while (true) {
-        const end = input.indexOf('\n', start);
-        if (end === -1) {
-            yield input.slice(start);
-            return;
-        }
-        yield input.slice(start, end);
-        start = end + 1;
-    }
 }
