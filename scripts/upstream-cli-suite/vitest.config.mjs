@@ -62,7 +62,7 @@ const wholeFileSkips = ledger.entries
   .filter((entry) => entry.case === undefined)
   .map(({ test }) => `${upstreamTests}/${test}`)
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [adaptUpstreamCli()],
   resolve: {
     alias: [
@@ -72,7 +72,8 @@ export default defineConfig({
   },
   test: {
     root,
-    include: [`${upstreamTests}/**/*.test.ts`],
+    env: { TOON_CLI_TARGET: ['ts', 'rust'].includes(mode) ? mode : process.env.TOON_CLI_TARGET ?? 'ts' },
+    include: [`${upstreamTests}/**/*.test.ts`, 'scripts/upstream-cli-suite/spec.test.mjs'],
     exclude: wholeFileSkips,
   },
-})
+}))

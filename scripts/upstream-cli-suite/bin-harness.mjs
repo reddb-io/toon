@@ -7,8 +7,11 @@ import { fileURLToPath } from 'node:url'
 import { afterEach } from 'vitest'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
+const rustBin = process.env.CARGO_TARGET_DIR
+  ? path.resolve(root, process.env.CARGO_TARGET_DIR, 'debug/toon')
+  : path.join(root, 'target/debug/toon')
 const bins = {
-  rust: { command: path.join(root, 'target/debug/toon'), prefix: [] },
+  rust: { command: rustBin, prefix: [] },
   ts: {
     command: process.execPath,
     prefix: [path.join(root, 'packages/toon/bin/toon.mjs')],

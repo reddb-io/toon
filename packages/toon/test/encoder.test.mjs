@@ -3,6 +3,19 @@ import test from 'node:test'
 
 import { decode, encode } from '../dist/index.js'
 
+test('Map keys must be valid Unicode after string conversion', () => {
+  for (const key of ['a\ud800', '\udfff', { toString: () => 'key\ud800' }]) {
+    assert.throws(() => encode({ values: new Map([[key, 1]]) }), {
+      name: 'TypeError',
+      message: /object key containing an unpaired surrogate/,
+    })
+  }
+
+  const key = 'face\ud83d\ude03'
+  const wire = encode(new Map([[key, 1], [2, true]]))
+  assert.deepEqual(decode(Buffer.from(wire).toString()), { [key]: 1, 2: true })
+})
+
 test('decode canonicalizes every negative-zero spelling to positive zero', () => {
   const decoded = decode('values[3]: -0,-0.0,-0e2')
 

@@ -130,6 +130,34 @@ fn verbose_appends_the_cause_chain() {
 }
 
 #[test]
+fn same_file_and_hard_link_outputs_are_replaced_only_on_success() {
+    let workspace = TempWorkspace::empty("same-file-output");
+    let cwd = workspace.path();
+    for target in ["input.toon", "link.json"] {
+        for (input, code) in [("name: Ada\n", 0), ("items[2]: 1\n", 1)] {
+            fs::write(cwd.join("input.toon"), input).unwrap();
+            if target == "link.json" {
+                fs::hard_link(cwd.join("input.toon"), cwd.join(target)).unwrap();
+            }
+            let args = ["input.toon", "-o", target].map(str::to_owned);
+            let run = run_toon_in(&args, "", cwd);
+            assert_eq!(run.status.code(), Some(code), "{run:?}");
+            let expected = if code == 0 {
+                "{\n  \"name\": \"Ada\"\n}\n"
+            } else {
+                input
+            };
+            assert_eq!(fs::read_to_string(cwd.join(target)).unwrap(), expected);
+            if target == "link.json" {
+                assert_eq!(fs::read_to_string(cwd.join("input.toon")).unwrap(), input);
+                fs::remove_file(cwd.join(target)).unwrap();
+            }
+            assert_eq!(fs::read_dir(cwd).unwrap().count(), 1);
+        }
+    }
+}
+
+#[test]
 fn invalid_utf8_is_rejected_on_stdin_files_and_check_in_both_modes() {
     let workspace = TempWorkspace::empty("invalid-utf8");
     let cwd = workspace.path();
