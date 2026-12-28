@@ -112,19 +112,24 @@ function serveFramedStream(
   output: Writable,
   limits: Limits,
   destroy: () => void,
-  batchWrites = false
+  flushBeforeClose?: () => void
 ): () => Promise<void> {
   const decoder = new FrameDecoder({ maxFrameBytes: limits.maxFrameBytes });
   let closing = false;
-  const lane = new DocumentLane(handler, limits, destroy);
+  const lane = new DocumentLane(handler, limits, () => {
+    closing = true;
+    input.pause();
+    if (flushBeforeClose) flushBeforeClose();
+    else destroy();
+  }, destroy);
   const reply = (answer: Uint8Array) => {
     const frame = encodeFrame(answer);
-    if (!batchWrites) {
+    if (!flushBeforeClose) {
       return new Promise<void>((resolve, reject) => {
         output.write(frame, (error) => (error ? reject(error) : resolve()));
       });
     }
-    if (output.destroyed || output.writableEnded) return destroy();
+    if (output.destroyed || output.writableEnded) return;
     corkTurn(output);
     if (output.write(frame)) return;
     return new Promise<void>((resolve) => {
@@ -191,7 +196,8 @@ export async function serveTcp(
   const connections = new Set<{ close: () => Promise<void>; destroy: () => void }>();
   const tcp = net.createServer({ noDelay: true }, (socket) => {
     const destroy = () => socket.destroy();
-    const connection = { close: serveFramedStream(handler, socket, socket, limits, destroy, true), destroy };
+    const close = serveFramedStream(handler, socket, socket, limits, destroy, () => socket.destroySoon());
+    const connection = { close, destroy };
     connections.add(connection);
     socket.on('close', () => connections.delete(connection));
   });

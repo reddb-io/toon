@@ -85,19 +85,26 @@ function delay(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms).unref?.());
 }
 /** Serve one framed byte stream; returns its graceful close. */
-function serveFramedStream(handler, input, output, limits, destroy, batchWrites = false) {
+function serveFramedStream(handler, input, output, limits, destroy, flushBeforeClose) {
     const decoder = new FrameDecoder({ maxFrameBytes: limits.maxFrameBytes });
     let closing = false;
-    const lane = new DocumentLane(handler, limits, destroy);
+    const lane = new DocumentLane(handler, limits, () => {
+        closing = true;
+        input.pause();
+        if (flushBeforeClose)
+            flushBeforeClose();
+        else
+            destroy();
+    }, destroy);
     const reply = (answer) => {
         const frame = encodeFrame(answer);
-        if (!batchWrites) {
+        if (!flushBeforeClose) {
             return new Promise((resolve, reject) => {
                 output.write(frame, (error) => (error ? reject(error) : resolve()));
             });
         }
         if (output.destroyed || output.writableEnded)
-            return destroy();
+            return;
         corkTurn(output);
         if (output.write(frame))
             return;
@@ -159,7 +166,8 @@ export async function serveTcp(handler, options = {}) {
     const connections = new Set();
     const tcp = net.createServer({ noDelay: true }, (socket) => {
         const destroy = () => socket.destroy();
-        const connection = { close: serveFramedStream(handler, socket, socket, limits, destroy, true), destroy };
+        const close = serveFramedStream(handler, socket, socket, limits, destroy, () => socket.destroySoon());
+        const connection = { close, destroy };
         connections.add(connection);
         socket.on('close', () => connections.delete(connection));
     });

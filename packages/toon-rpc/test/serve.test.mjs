@@ -41,6 +41,25 @@ async function listen(listener) {
   return server;
 }
 
+test('TCP flushes an accepted reply before closing on a later handler failure', { timeout: 5000 }, async () => {
+  const handle = await serveTcp({
+    async handle(bytes) {
+      if (Buffer.from(bytes).toString() === 'b') throw new Error('second handler failed');
+      return Buffer.from('ok');
+    },
+  });
+  const socket = net.connect(handle.address.port, '127.0.0.1');
+  try {
+    socket.write('1\na\n1\nb\n');
+    const chunks = [];
+    for await (const chunk of socket) chunks.push(chunk);
+    assert.equal(Buffer.concat(chunks).toString(), '2\nok\n');
+  } finally {
+    socket.destroy();
+    await handle.close();
+  }
+});
+
 test('TCP: framed calls, an oversized frame closes, close drains', async () => {
   const handle = await serveTcp(echoServer(), { limits: { maxFrameBytes: 1024 } });
   const client = new Client(new TcpTransport({ host: '127.0.0.1', port: handle.address.port }));

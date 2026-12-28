@@ -169,11 +169,16 @@ impl Drop for EventDecoder {
     }
 }
 
-fn on_decoder_stack<T: Send>(input: &str, work: impl FnOnce() -> T + Send) -> T {
+fn on_decoder_stack<T: Send>(
+    input: &str,
+    max_input_bytes: usize,
+    work: impl FnOnce() -> T + Send,
+) -> T {
     const INLINE_STRUCTURE_LIMIT: usize = 12;
-    if memchr::memchr3_iter(b'\n', b'[', b'{', input.as_bytes())
-        .nth(INLINE_STRUCTURE_LIMIT)
-        .is_none()
+    if (max_input_bytes == 0 || input.len() <= max_input_bytes)
+        && memchr::memchr3_iter(b'\n', b'[', b'{', input.as_bytes())
+            .nth(INLINE_STRUCTURE_LIMIT)
+            .is_none()
     {
         return work();
     }
@@ -234,7 +239,7 @@ pub fn decode_events(
     input: &str,
     options: &DecodeStreamOptions,
 ) -> (Vec<ToonEvent>, Option<ParseError>) {
-    on_decoder_stack(input, || collect_events(input, options))
+    on_decoder_stack(input, options.max_input_bytes, || collect_events(input, options))
 }
 
 fn collect_events(input: &str, options: &DecodeStreamOptions) -> (Vec<ToonEvent>, Option<ParseError>) {
@@ -248,7 +253,7 @@ fn decode_events_for_truncation(
     input: &str,
     options: &DecodeStreamOptions,
 ) -> (Option<ParseError>, Option<ArraySpanState>) {
-    on_decoder_stack(input, || scan_for_truncation(input, options))
+    on_decoder_stack(input, options.max_input_bytes, || scan_for_truncation(input, options))
 }
 
 fn scan_for_truncation(

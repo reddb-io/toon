@@ -7,9 +7,10 @@ mod tests {
         let thread = || std::thread::current().id();
         let here = thread();
         let message = format!("result:\n  text: \"{}\"\nid: 23", "a\\n".repeat(8192));
-        assert_eq!(super::on_decoder_stack(&message, thread), here);
+        assert_eq!(super::on_decoder_stack(&message, 0, thread), here);
+        assert_ne!(super::on_decoder_stack(&message, 4, thread), here);
         for marker in ["\n", "[", "{"] {
-            assert_ne!(super::on_decoder_stack(&marker.repeat(48), thread), here);
+            assert_ne!(super::on_decoder_stack(&marker.repeat(48), 0, thread), here);
         }
     }
 
