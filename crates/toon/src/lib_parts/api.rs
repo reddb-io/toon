@@ -73,13 +73,8 @@ pub fn decode_reader_with_options<R: BufRead>(
     };
     let mut reader = std::io::Read::take(reader, cap);
     let mut input = String::new();
-    std::io::Read::read_to_string(&mut reader, &mut input).map_err(|_| ParseError::from(ParseErrorData {
-        line: 1,
-        message: "failed to read input",
-        limit: None,
-        column: None,
-        counts: None,
-    }))?;
+    std::io::Read::read_to_string(&mut reader, &mut input)
+        .map_err(|_| stream_error(1, "failed to read input"))?;
     decode_with_options(&input, options)
 }
 

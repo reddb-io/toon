@@ -47,81 +47,6 @@ impl Default for ParsedArgs {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Boolean,
-    Value,
-}
-
-struct OptionDef {
-    name: &'static str,
-    alias: Option<char>,
-    kind: Kind,
-}
-
-const OPTIONS: &[OptionDef] = &[
-    OptionDef {
-        name: "output",
-        alias: Some('o'),
-        kind: Kind::Value,
-    },
-    OptionDef {
-        name: "encode",
-        alias: Some('e'),
-        kind: Kind::Boolean,
-    },
-    OptionDef {
-        name: "decode",
-        alias: Some('d'),
-        kind: Kind::Boolean,
-    },
-    OptionDef {
-        name: "delimiter",
-        alias: None,
-        kind: Kind::Value,
-    },
-    OptionDef {
-        name: "indent",
-        alias: None,
-        kind: Kind::Value,
-    },
-    OptionDef {
-        name: "profile",
-        alias: None,
-        kind: Kind::Value,
-    },
-    OptionDef {
-        name: "strict",
-        alias: None,
-        kind: Kind::Boolean,
-    },
-    OptionDef {
-        name: "stats",
-        alias: None,
-        kind: Kind::Boolean,
-    },
-    OptionDef {
-        name: "check",
-        alias: None,
-        kind: Kind::Boolean,
-    },
-    OptionDef {
-        name: "verbose",
-        alias: None,
-        kind: Kind::Boolean,
-    },
-    OptionDef {
-        name: "help",
-        alias: Some('h'),
-        kind: Kind::Boolean,
-    },
-    OptionDef {
-        name: "version",
-        alias: Some('v'),
-        kind: Kind::Boolean,
-    },
-];
-
 pub const HELP_TEXT: &str = concat!(
     "TOON CLI – Convert between JSON and TOON\n",
     "\n",
@@ -149,25 +74,66 @@ pub const HELP_TEXT: &str = concat!(
 
 pub fn parse_cli_args(argv: &[String]) -> Result<ParsedArgs, CliError> {
     let mut parsed = ParsedArgs::default();
-    let mut positionals: Vec<&str> = Vec::new();
-    let mut unknown: Vec<String> = Vec::new();
-    let mut only_positionals = false;
-    let mut index = 0;
+    let mut positionals = Vec::new();
+    let mut unknown = Vec::new();
+    let mut args = argv.iter().map(String::as_str);
 
-    while index < argv.len() {
-        let token = argv[index].as_str();
-
-        if only_positionals || token == "-" || !token.starts_with('-') {
-            positionals.push(token);
-        } else if token == "--" {
-            only_positionals = true;
-        } else if token.starts_with("--") {
-            index = read_long_option(token, argv, index, &mut parsed, &mut unknown);
-        } else {
-            index = read_short_cluster(token, argv, index, &mut parsed, &mut unknown);
+    while let Some(token) = args.next() {
+        if token == "--" {
+            positionals.extend(args);
+            break;
         }
-
-        index += 1;
+        if token == "-" || !token.starts_with('-') {
+            positionals.push(token);
+        } else if let Some(long) = token.strip_prefix("--") {
+            let (name, inline) = long
+                .split_once('=')
+                .map_or((long, None), |(k, v)| (k, Some(v)));
+            let key = name.strip_prefix("no-").unwrap_or(name);
+            let enabled = name == key && !matches!(inline, Some("false" | "0"));
+            let mut value = || {
+                inline
+                    .or_else(|| args.next())
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            match key {
+                "output" => parsed.output = Some(value()),
+                "delimiter" => parsed.delimiter = value(),
+                "indent" => parsed.indent = value(),
+                "profile" => parsed.profile = value(),
+                "encode" => parsed.encode = enabled,
+                "decode" => parsed.decode = enabled,
+                "strict" => parsed.strict = enabled,
+                "stats" => parsed.stats = enabled,
+                "check" => parsed.check = enabled,
+                "verbose" => parsed.verbose = enabled,
+                "help" => parsed.help = enabled,
+                "version" => parsed.version = enabled,
+                _ => unknown.push(format!("--{name}")),
+            }
+        } else {
+            let mut cluster = token[1..].chars();
+            while let Some(letter) = cluster.next() {
+                match letter {
+                    'e' => parsed.encode = true,
+                    'd' => parsed.decode = true,
+                    'h' => parsed.help = true,
+                    'v' => parsed.version = true,
+                    'o' => {
+                        let rest = cluster.as_str();
+                        let path = if rest.is_empty() {
+                            args.next().unwrap_or_default()
+                        } else {
+                            rest.strip_prefix('=').unwrap_or(rest)
+                        };
+                        parsed.output = Some(path.to_owned());
+                        break;
+                    }
+                    _ => unknown.push(format!("-{letter}")),
+                }
+            }
+        }
     }
 
     if let Some(first) = positionals.first() {
@@ -191,116 +157,6 @@ pub fn parse_cli_args(argv: &[String]) -> Result<ParsedArgs, CliError> {
         "Unknown argument(s): {} – see --help",
         seen.join(", ")
     )))
-}
-
-/// Returns the index of the last argv token this option consumed.
-fn read_long_option(
-    token: &str,
-    argv: &[String],
-    index: usize,
-    parsed: &mut ParsedArgs,
-    unknown: &mut Vec<String>,
-) -> usize {
-    let (name, inline_value) = match token.find('=') {
-        None => (&token[2..], None),
-        Some(equals) => (&token[2..equals], Some(&token[equals + 1..])),
-    };
-
-    let negated = find_option(name).is_none() && name.starts_with("no-");
-    let Some(option) = find_option(if negated { &name[3..] } else { name }) else {
-        unknown.push(format!("--{name}"));
-        return index;
-    };
-
-    if option.kind == Kind::Boolean {
-        let enabled = !negated && !matches!(inline_value, Some("false") | Some("0"));
-        assign_boolean(parsed, option.name, enabled);
-        return index;
-    }
-
-    if let Some(value) = inline_value {
-        assign_value(parsed, option.name, value);
-        return index;
-    }
-
-    match argv.get(index + 1) {
-        Some(value) => {
-            assign_value(parsed, option.name, value);
-            index + 1
-        }
-        None => {
-            assign_value(parsed, option.name, "");
-            index
-        }
-    }
-}
-
-/// Reads `-e`, `-o value`, `-ovalue`, and clusters such as `-ed`.
-fn read_short_cluster(
-    token: &str,
-    argv: &[String],
-    index: usize,
-    parsed: &mut ParsedArgs,
-    unknown: &mut Vec<String>,
-) -> usize {
-    let cluster: Vec<char> = token.chars().skip(1).collect();
-
-    for (position, letter) in cluster.iter().enumerate() {
-        let Some(option) = OPTIONS.iter().find(|option| option.alias == Some(*letter)) else {
-            unknown.push(format!("-{letter}"));
-            continue;
-        };
-        if option.kind == Kind::Boolean {
-            assign_boolean(parsed, option.name, true);
-            continue;
-        }
-
-        let rest: String = cluster[position + 1..].iter().collect();
-        if !rest.is_empty() {
-            assign_value(parsed, option.name, rest.strip_prefix('=').unwrap_or(&rest));
-            return index;
-        }
-        return match argv.get(index + 1) {
-            Some(value) => {
-                assign_value(parsed, option.name, value);
-                index + 1
-            }
-            None => {
-                assign_value(parsed, option.name, "");
-                index
-            }
-        };
-    }
-
-    index
-}
-
-fn find_option(name: &str) -> Option<&'static OptionDef> {
-    OPTIONS.iter().find(|option| option.name == name)
-}
-
-fn assign_boolean(parsed: &mut ParsedArgs, name: &str, value: bool) {
-    match name {
-        "encode" => parsed.encode = value,
-        "decode" => parsed.decode = value,
-        "strict" => parsed.strict = value,
-        "stats" => parsed.stats = value,
-        "check" => parsed.check = value,
-        "verbose" => parsed.verbose = value,
-        "help" => parsed.help = value,
-        "version" => parsed.version = value,
-        _ => {}
-    }
-}
-
-fn assign_value(parsed: &mut ParsedArgs, name: &str, value: &str) {
-    match name {
-        "output" => parsed.output = Some(value.to_owned()),
-        "delimiter" => parsed.delimiter = value.to_owned(),
-        "indent" => parsed.indent = value.to_owned(),
-        "profile" => parsed.profile = value.to_owned(),
-        _ => {}
-    }
 }
 
 /// `JSON.stringify(text)`, which is how upstream quotes a surplus positional.

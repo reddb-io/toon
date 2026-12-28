@@ -5,7 +5,7 @@
 
 use std::fmt::Write;
 
-use crate::idl::{Field, Method, Service, Type};
+use crate::idl::{Method, Service, Type};
 
 pub fn generate(service: &Service) -> String {
     let mut out = String::new();
@@ -39,7 +39,7 @@ pub fn generate(service: &Service) -> String {
             out,
             "  {}({}): {result} | Promise<{result}>;",
             method.name,
-            params_list(&method.params)
+            params_list(method)
         );
     }
     out.push_str("}\n");
@@ -87,37 +87,17 @@ pub fn generate(service: &Service) -> String {
 }
 
 fn register_method(out: &mut String, camel: &str, method: &Method) {
-    let names = method
-        .params
-        .iter()
-        .map(|field| format!("'{}'", field.name))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let bindings = method
-        .params
-        .iter()
-        .map(|field| field.name.clone())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let arguments = method
-        .params
-        .iter()
-        .map(|field| format!("{} as {}", field.name, ts_type(&field.ty)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let _ = writeln!(
-        out,
-        "  server.register('{}', async (params) => {{",
-        method.name
-    );
-    if !method.params.is_empty() {
-        let _ = writeln!(
-            out,
-            "    const [{bindings}] = {camel}Params(params, [{names}]);"
-        );
+    let names = method.join_params(|field| format!("'{}'", field.name));
+    let bindings = method.join_params(|field| field.name.clone());
+    let arguments = method.join_params(|field| format!("{} as {}", field.name, ts_type(&field.ty)));
+    let name = &method.name;
+    let _ = writeln!(out, "  server.register('{name}', async (params) => {{");
+    let binding = if bindings.is_empty() {
+        String::new()
     } else {
-        let _ = writeln!(out, "    {camel}Params(params, []);");
-    }
+        format!("const [{bindings}] = ")
+    };
+    let _ = writeln!(out, "    {binding}{camel}Params(params, [{names}]);");
     let _ = write!(
         out,
         "    return (await service.{}({arguments})) as unknown as CoreValue;\n  }});\n",
@@ -126,12 +106,7 @@ fn register_method(out: &mut String, camel: &str, method: &Method) {
 }
 
 fn client_method(out: &mut String, method: &Method) {
-    let fields = method
-        .params
-        .iter()
-        .map(|field| field.name.clone())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let fields = method.join_params(|field| field.name.clone());
     let result = ts_type(&method.result);
     let _ = write!(
         out,
@@ -140,17 +115,13 @@ fn client_method(out: &mut String, method: &Method) {
          \x20   return (await this.client.call('{}', params)) as unknown as {result};\n\
          \x20 }}\n",
         method.name,
-        params_list(&method.params),
+        params_list(method),
         method.name
     );
 }
 
-fn params_list(params: &[Field]) -> String {
-    params
-        .iter()
-        .map(|field| format!("{}: {}", field.name, ts_type(&field.ty)))
-        .collect::<Vec<_>>()
-        .join(", ")
+fn params_list(method: &Method) -> String {
+    method.join_params(|field| format!("{}: {}", field.name, ts_type(&field.ty)))
 }
 
 fn ts_type(ty: &Type) -> String {

@@ -190,13 +190,7 @@ fn stream_count_error(
 }
 
 fn stream_depth_error(line: usize, max_depth: usize) -> ParseError {
-    ParseError::from(ParseErrorData {
-        line,
-        message: "maximum nesting depth exceeded",
-        limit: Some(max_depth),
-        column: None,
-        counts: None,
-    })
+    stream_limit_error(line, "maximum nesting depth exceeded", max_depth)
 }
 
 // #region Header grammar (§6)
@@ -547,14 +541,10 @@ impl<R: BufRead> StreamReader<R> {
                 }
                 continue;
             }
-            let mut depth = if spaces % ctx.indent_size == 0 {
-                spaces / ctx.indent_size
-            } else if ctx.strict {
+            if ctx.strict && spaces % ctx.indent_size != 0 {
                 return Err(stream_error(number, "invalid indentation").with_column(spaces + 1));
-            } else {
-                spaces / ctx.indent_size
-            };
-            depth += tabs;
+            }
+            let depth = spaces / ctx.indent_size + tabs;
             if ctx.max_depth != 0 && depth > ctx.max_depth {
                 return Err(stream_depth_error(number, ctx.max_depth));
             }
@@ -572,9 +562,9 @@ impl<R: BufRead> StreamReader<R> {
         Ok(())
     }
 
-    fn peek(&mut self, ctx: &StreamCtx) -> Result<Option<StreamLine>, ParseError> {
+    fn peek(&mut self, ctx: &StreamCtx) -> Result<Option<&StreamLine>, ParseError> {
         self.fill(ctx)?;
-        Ok(self.lookahead.clone())
+        Ok(self.lookahead.as_ref())
     }
 
     // §14.4: only the first content line can move a nested scope deeper.
@@ -676,21 +666,18 @@ fn decode_events_into<R: BufRead, S: EventSink>(
     validate_decode_indent(ctx.indent_size)?;
     let mut reader = StreamReader::new(input);
 
-    let first = match reader.peek(ctx)? {
-        None => {
-            out.emit(ToonEvent::StartObject { line: 1 })?;
-            out.emit(ToonEvent::EndObject { line: 1 })?;
-            return Ok(());
-        }
-        Some(line) => line,
-    };
+    if reader.peek(ctx)?.is_none() {
+        out.emit(ToonEvent::StartObject { line: 1 })?;
+        out.emit(ToonEvent::EndObject { line: 1 })?;
+        return Ok(());
+    }
+    let first = reader.take(ctx)?;
     if first.depth != 0 {
         return Err(stream_error(first.number, "invalid indentation").with_column(first.column));
     }
 
     // Root form discovery (§5).
     if first.content == "[]" {
-        reader.take(ctx)?;
         out.emit(ToonEvent::StartArray {
             length: 0,
             line: first.number,
@@ -707,17 +694,11 @@ fn decode_events_into<R: BufRead, S: EventSink>(
 
     if let Some(header) = header {
         if header.key.is_none() {
-            reader.take(ctx)?;
-            if header.keyed {
-                emit_keyed_object(&mut reader, &first, &header, ctx, out)?;
-            } else {
-                emit_array(&mut reader, &first, &header, ctx, out)?;
-            }
+            emit_collection(&mut reader, &first, &header, ctx, out)?;
             return expect_stream_end(&mut reader, ctx);
         }
         // fall through to object parsing with this line as the first entry
     } else if !is_stream_key_value(&first.content, first.number)? {
-        reader.take(ctx)?;
         if reader.peek(ctx)?.is_none() {
             out.emit(ToonEvent::Primitive {
                 value: parse_scalar(trim_u0020(&first.content), first.number)?,
@@ -730,11 +711,10 @@ fn decode_events_into<R: BufRead, S: EventSink>(
         return emit_entry(&mut reader, &first, &first.content, 0, ctx, &mut seen, out);
     }
 
-    reader.take(ctx)?;
     // Root-form disambiguation and lexical validation require one additional
     // classified line. This is the decoder's only two-line lookahead point.
     let _ = reader.peek(ctx)?;
-    emit_object_from_first(&mut reader, first, ctx, out)?;
+    emit_object(&mut reader, 0, first.number, Some((&first, &first.content)), ctx, out)?;
     expect_stream_end(&mut reader, ctx)
 }
 
@@ -751,54 +731,29 @@ fn expect_stream_end<R: BufRead>(
 
 // #region Objects (§8)
 
-fn emit_object_from_first<R: BufRead, S: EventSink>(
-    reader: &mut StreamReader<R>,
-    first: StreamLine,
-    ctx: &StreamCtx,
-    out: &mut S,
-) -> Result<(), ParseError> {
-    out.emit(ToonEvent::StartObject { line: first.number })?;
-    let mut seen = HashSet::new();
-    let content = first.content.clone();
-    emit_entry(reader, &first, &content, 0, ctx, &mut seen, out)?;
-    loop {
-        let line = match reader.peek(ctx)? {
-            None => break,
-            Some(line) => line,
-        };
-        line.assert_depth(0)?;
-        reader.take(ctx)?;
-        let content = line.content.clone();
-        emit_entry(reader, &line, &content, 0, ctx, &mut seen, out)?;
-    }
-    out.emit(ToonEvent::EndObject {
-        line: reader.last_number(first.number),
-    })?;
-    Ok(())
-}
-
 fn emit_object<R: BufRead, S: EventSink>(
     reader: &mut StreamReader<R>,
     minimum: usize,
     start_line: usize,
+    first: Option<(&StreamLine, &str)>,
     ctx: &StreamCtx,
     out: &mut S,
 ) -> Result<(), ParseError> {
-    let depth = reader.content_depth(minimum, ctx)?;
+    let depth = if first.is_some() { minimum } else { reader.content_depth(minimum, ctx)? };
+    let list_item = first.is_some_and(|(line, _)| line.depth < minimum);
     out.emit(ToonEvent::StartObject { line: start_line })?;
     let mut seen = HashSet::new();
-    loop {
-        let line = match reader.peek(ctx)? {
-            None => break,
-            Some(line) => line,
-        };
-        if line.depth < minimum {
+    if let Some((line, content)) = first {
+        emit_entry(reader, line, content, depth, ctx, &mut seen, out)?;
+    }
+    while let Some(line) = reader.peek(ctx)? {
+        if line.depth < minimum || (list_item && line.depth != depth) {
             break;
         }
         line.assert_depth(depth)?;
-        reader.take(ctx)?;
-        let content = line.content.clone();
-        emit_entry(reader, &line, &content, depth, ctx, &mut seen, out)?;
+        // At field depth a leading hyphen belongs to the key (§5.2).
+        let line = reader.take(ctx)?;
+        emit_entry(reader, &line, &line.content, depth, ctx, &mut seen, out)?;
     }
     out.emit(ToonEvent::EndObject {
         line: reader.last_number(start_line),
@@ -835,12 +790,7 @@ fn emit_entry<R: BufRead, S: EventSink>(
             depth,
             ..line.clone()
         };
-        if header.keyed {
-            emit_keyed_object(reader, &standing, &header, ctx, out)?;
-        } else {
-            emit_array(reader, &standing, &header, ctx, out)?;
-        }
-        return Ok(());
+        return emit_collection(reader, &standing, &header, ctx, out);
     }
 
     let colon = find_unquoted(content, ':')
@@ -854,11 +804,9 @@ fn emit_entry<R: BufRead, S: EventSink>(
     })?;
 
     if rest.is_empty() {
-        let child = reader.peek(ctx)?;
-        if let Some(child) = child {
-            if child.depth > depth {
-                return emit_object(reader, depth + 1, child.number, ctx, out);
-            }
+        if let Some(child) = reader.peek(ctx)?.filter(|line| line.depth > depth) {
+            let number = child.number;
+            return emit_object(reader, depth + 1, number, None, ctx, out);
         }
         out.emit(ToonEvent::StartObject { line: line.number })?;
         out.emit(ToonEvent::EndObject { line: line.number })?;
@@ -883,13 +831,19 @@ fn emit_entry<R: BufRead, S: EventSink>(
 
 // #region Arrays (§9.1, §9.2, §9.4) and list items (§10)
 
-fn emit_array<R: BufRead, S: EventSink>(
+fn emit_collection<R: BufRead, S: EventSink>(
     reader: &mut StreamReader<R>,
     header: &StreamLine,
     info: &StreamHeader,
     ctx: &StreamCtx,
     out: &mut S,
 ) -> Result<(), ParseError> {
+    if info.keyed {
+        let fields = info.fields.as_ref().expect("keyed header always carries fields");
+        assert_no_duplicate_stream_fields(fields, header.number, ctx)?;
+        out.emit(ToonEvent::StartObject { line: header.number })?;
+        return emit_tabular_rows(reader, header, info, fields, ctx, out);
+    }
     out.emit(ToonEvent::StartArray {
         length: info.length.exact().unwrap_or(usize::MAX),
         line: header.number,
@@ -928,11 +882,7 @@ fn emit_array<R: BufRead, S: EventSink>(
     // Only at item depth does a leading hyphen introduce a list item.
     let item_depth = reader.content_depth(header.depth + 1, ctx)?;
     let mut items = 0usize;
-    loop {
-        let line = match reader.peek(ctx)? {
-            None => break,
-            Some(line) => line,
-        };
+    while let Some(line) = reader.peek(ctx)? {
         if line.depth <= header.depth {
             break;
         }
@@ -940,7 +890,7 @@ fn emit_array<R: BufRead, S: EventSink>(
         if !line.content.starts_with("- ") && line.content != "-" {
             break;
         }
-        reader.take(ctx)?;
+        let line = reader.take(ctx)?;
         if items == 0 {
             reader.span_active += 1;
         }
@@ -968,7 +918,7 @@ fn emit_list_item<R: BufRead, S: EventSink>(
         out.emit(ToonEvent::EndObject { line: line.number })?;
         return Ok(());
     }
-    let trimmed = trim_u0020(&line.content[2..]).to_owned();
+    let trimmed = trim_u0020(&line.content[2..]);
 
     if trimmed == "[]" {
         out.emit(ToonEvent::StartArray {
@@ -979,7 +929,7 @@ fn emit_list_item<R: BufRead, S: EventSink>(
         return Ok(());
     }
 
-    let header = check_header_limits(parse_stream_header(&trimmed, line.number, ctx.extensions)?, line.number, ctx)?;
+    let header = check_header_limits(parse_stream_header(trimmed, line.number, ctx.extensions)?, line.number, ctx)?;
 
     if let Some(header) = &header {
         if header.key.is_none() {
@@ -992,37 +942,18 @@ fn emit_list_item<R: BufRead, S: EventSink>(
                     "keyless fields-bearing header is only valid at the root",
                 ));
             }
-            return emit_array(reader, line, header, ctx, out);
+            return emit_collection(reader, line, header, ctx, out);
         }
     }
 
-    let is_object_item = header.is_some() || is_stream_key_value(&trimmed, line.number)?;
+    let is_object_item = header.is_some() || is_stream_key_value(trimmed, line.number)?;
     if is_object_item {
         // Object as list item: the first field stands at depth d+1 (§10).
-        out.emit(ToonEvent::StartObject { line: line.number })?;
-        let mut seen = HashSet::new();
-        emit_entry(reader, line, &trimmed, line.depth + 1, ctx, &mut seen, out)?;
-        loop {
-            let next = match reader.peek(ctx)? {
-                None => break,
-                Some(next) => next,
-            };
-            if next.depth != line.depth + 1 {
-                break;
-            }
-            // At field depth a leading hyphen belongs to the key (§5.2).
-            reader.take(ctx)?;
-            let content = next.content.clone();
-            emit_entry(reader, &next, &content, line.depth + 1, ctx, &mut seen, out)?;
-        }
-        out.emit(ToonEvent::EndObject {
-            line: reader.last_number(line.number),
-        })?;
-        return Ok(());
+        return emit_object(reader, line.depth + 1, line.number, Some((line, trimmed)), ctx, out);
     }
 
     out.emit(ToonEvent::Primitive {
-        value: parse_scalar(&trimmed, line.number)?,
+        value: parse_scalar(trimmed, line.number)?,
         line: line.number,
     })?;
     Ok(())
@@ -1042,26 +973,34 @@ fn emit_tabular_rows<R: BufRead, S: EventSink>(
 ) -> Result<(), ParseError> {
     let leaf_count = count_stream_leaves(fields);
     let row_depth = reader.content_depth(header.depth + 1, ctx)?;
+    let mut seen = HashSet::new();
     let mut rows = 0usize;
-    loop {
-        let line = match reader.peek(ctx)? {
-            None => break,
-            Some(line) => line,
-        };
+    while let Some(line) = reader.peek(ctx)? {
         if line.depth <= header.depth {
             break;
         }
         line.assert_depth(row_depth)?;
-        if !is_stream_row(&line.content, info.delimiter) {
+        let colon = if info.keyed {
+            Some(find_unquoted(&line.content, ':')
+                .ok_or_else(|| stream_error(line.number, "expected a keyed entry row"))?)
+        } else if is_stream_row(&line.content, info.delimiter) {
+            None
+        } else {
             break;
-        }
-        reader.take(ctx)?;
+        };
+        let line = reader.take(ctx)?;
         if rows == 0 {
             reader.span_active += 1;
         }
         rows += 1;
-        let cells = split_stream_cells(&line.content, info.delimiter);
-        assert_row_width(cells.len(), leaf_count, line.number, "row cells")?;
+        let (text, unit) = if let Some(colon) = colon {
+            emit_entry_key(&line, colon, &mut seen, ctx, out)?;
+            (&line.content[colon + 1..], "entry row cells")
+        } else {
+            (line.content.as_str(), "row cells")
+        };
+        let cells = split_stream_cells(text, info.delimiter);
+        assert_row_width(cells.len(), leaf_count, line.number, unit)?;
         let mut cursor = 0usize;
         emit_row_object(fields, &cells, &mut cursor, line.number, out)?;
     }
@@ -1069,9 +1008,13 @@ fn emit_tabular_rows<R: BufRead, S: EventSink>(
         reader.span_active -= 1;
     }
     let end_line = reader.last_number(header.number);
-    check_stream_count(ctx, end_line, info.length, rows, "tabular rows", "rows")?;
-    out.emit(ToonEvent::EndArray { line: end_line })?;
-    Ok(())
+    let (kind, end) = if info.keyed {
+        ("entry rows", ToonEvent::EndObject { line: end_line })
+    } else {
+        ("tabular rows", ToonEvent::EndArray { line: end_line })
+    };
+    check_stream_count(ctx, end_line, info.length, rows, kind, "rows")?;
+    out.emit(end)
 }
 
 /// Row/key-value disambiguation at row depth (§9.3).
@@ -1115,59 +1058,16 @@ fn emit_row_object<S: EventSink>(
 
 // #region Keyed tabular objects (§9.5)
 
-fn emit_keyed_object<R: BufRead, S: EventSink>(
-    reader: &mut StreamReader<R>,
-    header: &StreamLine,
-    info: &StreamHeader,
+fn emit_entry_key<S: EventSink>(
+    line: &StreamLine,
+    colon: usize,
+    seen: &mut HashSet<String>,
     ctx: &StreamCtx,
     out: &mut S,
 ) -> Result<(), ParseError> {
-    let fields = info
-        .fields
-        .as_ref()
-        .expect("keyed header always carries fields");
-    assert_no_duplicate_stream_fields(fields, header.number, ctx)?;
-    let leaf_count = count_stream_leaves(fields);
-    out.emit(ToonEvent::StartObject {
-        line: header.number,
-    })?;
-    let entry_depth = reader.content_depth(header.depth + 1, ctx)?;
-    let mut seen = HashSet::new();
-    let mut rows = 0usize;
-    loop {
-        let line = match reader.peek(ctx)? {
-            None => break,
-            Some(line) => line,
-        };
-        if line.depth <= header.depth {
-            break;
-        }
-        line.assert_depth(entry_depth)?;
-        let colon = find_unquoted(&line.content, ':')
-            .ok_or_else(|| stream_error(line.number, "expected a keyed entry row"))?;
-        reader.take(ctx)?;
-        if rows == 0 {
-            reader.span_active += 1;
-        }
-        rows += 1;
-        let key = decode_stream_key(trim_u0020(&line.content[..colon]), line.number)?;
-        record_stream_key(&mut seen, &key, line.number, ctx)?;
-        out.emit(ToonEvent::Key {
-            key,
-            line: line.number,
-        })?;
-        let cells = split_stream_cells(&line.content[colon + 1..], info.delimiter);
-        assert_row_width(cells.len(), leaf_count, line.number, "entry row cells")?;
-        let mut cursor = 0usize;
-        emit_row_object(fields, &cells, &mut cursor, line.number, out)?;
-    }
-    if rows > 0 {
-        reader.span_active -= 1;
-    }
-    let end_line = reader.last_number(header.number);
-    check_stream_count(ctx, end_line, info.length, rows, "entry rows", "rows")?;
-    out.emit(ToonEvent::EndObject { line: end_line })?;
-    Ok(())
+    let key = decode_stream_key(trim_u0020(&line.content[..colon]), line.number)?;
+    record_stream_key(seen, &key, line.number, ctx)?;
+    out.emit(ToonEvent::Key { key, line: line.number })
 }
 
 // #endregion

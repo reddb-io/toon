@@ -29,21 +29,18 @@ export declare class SseTransportError extends Error {
 }
 export declare class SseTransport implements DuplexTransport {
     readonly kind: "duplex";
+    private readonly documents;
     private readonly url;
     private readonly postUrl;
     private readonly headers;
     private readonly fetchImpl;
-    private readonly documents;
-    private readonly maxEventBytes;
     private readonly lifetime;
-    private openPromise;
     private pumpPromise;
     private closed;
-    private failure;
     constructor(options: SseTransportOptions);
     open(options?: TransportOperationOptions): Promise<void>;
-    send(document: Uint8Array, options?: TransportOperationOptions): Promise<void>;
     receive(options?: TransportOperationOptions): AsyncIterable<Uint8Array>;
+    send(document: Uint8Array, options?: TransportOperationOptions): Promise<void>;
     close(): Promise<void>;
     private connect;
     private pump;

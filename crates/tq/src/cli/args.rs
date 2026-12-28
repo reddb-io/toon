@@ -64,16 +64,17 @@ fn jq_option(argument: &str) -> Option<JqOption> {
         .find_map(|(name, option)| (*name == argument).then_some(*option))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Format {
     Json,
+    #[default]
     Toon,
     Toonl,
     Xml,
     Yaml,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct Options {
     pub(super) query: String,
     pub(super) input_path: Option<String>,
@@ -121,91 +122,72 @@ pub(super) struct CheckOptions {
 }
 
 pub(super) fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
-    let mut input_format = None;
-    let mut output_format = None;
-    let mut raw_output = false;
-    let mut join_output = false;
-    let mut sort_keys = false;
-    let mut exit_status = false;
-    let mut compact = false;
-    let mut null_input = false;
-    let mut raw_input = false;
-    let mut slurp = false;
-    let mut variables = Vec::new();
-    let mut stats = false;
-    let mut delimiter = ',';
-    let mut indent_size = 2;
-    let mut strict = true;
-    let mut profile = ToonProfile::default();
-    let mut primitive_array_columns = false;
-    let mut object_array_columns = false;
-    let mut cyclic_discriminated_arrays = false;
+    let mut options = Options {
+        strict: true,
+        delimiter: ',',
+        indent_size: 2,
+        ..Default::default()
+    };
+    let mut output = None;
     let mut positional = Vec::new();
-    let mut args = args.peekable();
+    let mut args = args;
 
     while let Some(arg) = args.next() {
         if let Some(option) = jq_option(&arg) {
             match option {
-                JqOption::Compact => compact = true,
-                JqOption::RawOutput => raw_output = true,
-                JqOption::JoinOutput => join_output = true,
-                JqOption::SortKeys => sort_keys = true,
-                JqOption::ExitStatus => exit_status = true,
-                JqOption::NullInput => null_input = true,
-                JqOption::RawInput => raw_input = true,
-                JqOption::Slurp => slurp = true,
+                JqOption::Compact => options.compact = true,
+                JqOption::RawOutput => options.raw_output = true,
+                JqOption::JoinOutput => options.join_output = true,
+                JqOption::SortKeys => options.sort_keys = true,
+                JqOption::ExitStatus => options.exit_status = true,
+                JqOption::NullInput => options.null_input = true,
+                JqOption::RawInput => options.raw_input = true,
+                JqOption::Slurp => options.slurp = true,
                 JqOption::Arg => {
                     let (name, value) = parse_named_pair(&mut args, ARG_ERROR)?;
-                    variables.push((name, serde_json::Value::String(value)));
+                    options
+                        .variables
+                        .push((name, serde_json::Value::String(value)));
                 }
                 JqOption::ArgJson => {
                     let (name, text) = parse_named_pair(&mut args, ARGJSON_ERROR)?;
                     let value = serde_json::from_str(&text).map_err(|error| {
                         format!("`--argjson` value for `${name}` is not valid JSON: {error}")
                     })?;
-                    variables.push((name, value));
+                    options.variables.push((name, value));
                 }
             }
             continue;
         }
         match arg.as_str() {
             "-p" => {
-                let format = args.next().ok_or_else(|| USAGE.to_owned())?;
-                input_format = Some(parse_input_format(&format)?);
+                options.input_format = parse_input_format(&args.next().ok_or(USAGE)?)?;
+                options.input_format_explicit = true;
             }
-            "-o" => {
-                let format = args.next().ok_or_else(|| USAGE.to_owned())?;
-                output_format = Some(parse_output_format(&format)?);
-            }
-            "--stats" => stats = true,
-            "--delimiter" => {
-                let value = args.next().ok_or_else(|| USAGE.to_owned())?;
-                delimiter = parse_delimiter(&value)?;
-            }
-            "--indent" => {
-                let value = args.next().ok_or_else(|| USAGE.to_owned())?;
-                indent_size = parse_indent(&value)?;
-            }
+            "-o" => output = Some(parse_output_format(&args.next().ok_or(USAGE)?)?),
+            "--stats" => options.stats = true,
+            "--delimiter" => options.delimiter = parse_delimiter(&args.next().ok_or(USAGE)?)?,
+            "--indent" => options.indent_size = parse_indent(&args.next().ok_or(USAGE)?)?,
             "--profile" => {
-                profile = args
+                options.profile = args
                     .next()
                     .ok_or("Missing profile. Expected canonical or reddb")?
                     .parse()?
             }
             value if value.starts_with("--profile=") => {
-                profile = value["--profile=".len()..].parse()?
+                options.profile = value["--profile=".len()..].parse()?
             }
-            "--strict" => strict = true,
-            "--no-strict" => strict = false,
-            "--primitive-array-columns" => primitive_array_columns = true,
-            "--object-array-columns" => object_array_columns = true,
-            "--cyclic-discriminated-arrays" => cyclic_discriminated_arrays = true,
+            "--strict" => options.strict = true,
+            "--no-strict" => options.strict = false,
+            "--primitive-array-columns" => options.primitive_array_columns = true,
+            "--object-array-columns" => options.object_array_columns = true,
+            "--cyclic-discriminated-arrays" => options.cyclic_discriminated_arrays = true,
             "--" => {
                 positional.extend(args);
                 break;
             }
             value if value.starts_with('-') => return Err(USAGE.to_owned()),
-            value => positional.push(value.to_owned()),
+            _ => positional.push(arg),
         }
     }
 
@@ -213,40 +195,19 @@ pub(super) fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, 
         return Err(USAGE.to_owned());
     }
 
-    let query = positional.remove(0);
-    let input_path = positional.pop();
-    let input_format_explicit = input_format.is_some();
-    let input_format = input_format.unwrap_or_else(|| detect_input_format(input_path.as_deref()));
-    let output_format = output_format.unwrap_or_else(|| default_output_format(input_format));
-    let reads_toon = input_format == Format::Toon && !raw_input && !null_input;
-    if indent_size == 0 && (reads_toon || output_format == Format::Toon) {
+    let mut positional = positional.into_iter();
+    options.query = positional.next().expect("query required");
+    options.input_path = positional.next();
+    if !options.input_format_explicit {
+        options.input_format = detect_input_format(options.input_path.as_deref());
+    }
+    options.output_format = output.unwrap_or_else(|| default_output_format(options.input_format));
+    let reads_toon =
+        options.input_format == Format::Toon && !options.raw_input && !options.null_input;
+    if options.indent_size == 0 && (reads_toon || options.output_format == Format::Toon) {
         return Err("`--indent` expects a positive integer for TOON".to_owned());
     }
-
-    Ok(Options {
-        query,
-        input_path,
-        input_format,
-        input_format_explicit,
-        output_format,
-        raw_output,
-        join_output,
-        sort_keys,
-        exit_status,
-        compact,
-        null_input,
-        raw_input,
-        slurp,
-        variables,
-        stats,
-        delimiter,
-        indent_size,
-        profile,
-        strict,
-        primitive_array_columns,
-        object_array_columns,
-        cyclic_discriminated_arrays,
-    })
+    Ok(options)
 }
 
 /// Takes the two operands of `--arg`/`--argjson`. Like jq, both are consumed
@@ -255,8 +216,8 @@ fn parse_named_pair(
     args: &mut impl Iterator<Item = String>,
     error: &'static str,
 ) -> Result<(String, String), String> {
-    let name = args.next().ok_or_else(|| error.to_owned())?;
-    let value = args.next().ok_or_else(|| error.to_owned())?;
+    let name = args.next().ok_or(error)?;
+    let value = args.next().ok_or(error)?;
     Ok((name, value))
 }
 
@@ -279,70 +240,70 @@ fn parse_delimiter(value: &str) -> Result<char, String> {
     }
 }
 
-pub(super) fn parse_trim_args(args: impl Iterator<Item = String>) -> Result<TrimOptions, String> {
-    let mut keep_last = None;
-    let mut in_place = false;
+fn file_args<I: Iterator<Item = String>>(
+    mut args: I,
+    usage: &str,
+    mut option: impl FnMut(&str, &mut I) -> Result<(), String>,
+) -> Result<Option<String>, String> {
     let mut positional = Vec::new();
-    let mut args = args.peekable();
-
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--keep-last" => {
-                let value = args.next().ok_or_else(|| TRIM_USAGE.to_owned())?;
-                let parsed = value
-                    .parse::<usize>()
-                    .map_err(|_| "`--keep-last` expects a non-negative integer".to_owned())?;
-                keep_last = Some(parsed);
-            }
-            "--in-place" => in_place = true,
             "--" => {
                 positional.extend(args);
                 break;
             }
-            value if value.starts_with('-') => return Err(TRIM_USAGE.to_owned()),
-            value => positional.push(value.to_owned()),
+            flag if flag.starts_with('-') => option(flag, &mut args)?,
+            _ => positional.push(arg),
         }
     }
-
     if positional.len() > 1 {
-        return Err(TRIM_USAGE.to_owned());
+        return Err(usage.to_owned());
     }
-    if in_place && positional.is_empty() {
+    Ok(positional.pop())
+}
+
+pub(super) fn parse_trim_args(args: impl Iterator<Item = String>) -> Result<TrimOptions, String> {
+    let mut keep_last = None;
+    let mut in_place = false;
+    let input_path = file_args(args, TRIM_USAGE, |flag, args| {
+        match flag {
+            "--keep-last" => {
+                let value = args.next().ok_or_else(|| TRIM_USAGE.to_owned())?;
+                keep_last = Some(
+                    value
+                        .parse()
+                        .map_err(|_| "`--keep-last` expects a non-negative integer".to_owned())?,
+                );
+            }
+            "--in-place" => in_place = true,
+            _ => return Err(TRIM_USAGE.to_owned()),
+        }
+        Ok(())
+    })?;
+    if in_place && input_path.is_none() {
         return Err("--in-place requires FILE".to_owned());
     }
 
     Ok(TrimOptions {
         keep_last: keep_last.ok_or_else(|| TRIM_USAGE.to_owned())?,
         in_place,
-        input_path: positional.pop(),
+        input_path,
     })
 }
 
 pub(super) fn parse_close_args(args: impl Iterator<Item = String>) -> Result<CloseOptions, String> {
     let mut interleaved = false;
-    let mut positional = Vec::new();
-    let mut args = args.peekable();
-
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--per-lane" => interleaved = false,
-            "--interleaved" => interleaved = true,
-            "--" => {
-                positional.extend(args);
-                break;
-            }
-            value if value.starts_with('-') => return Err(CLOSE_USAGE.to_owned()),
-            value => positional.push(value.to_owned()),
-        }
-    }
-
-    if positional.len() > 1 {
-        return Err(CLOSE_USAGE.to_owned());
-    }
-
+    let input_path = file_args(args, CLOSE_USAGE, |flag, _| {
+        interleaved = match flag {
+            "--per-lane" => false,
+            "--interleaved" => true,
+            _ => return Err(CLOSE_USAGE.to_owned()),
+        };
+        Ok(())
+    })?;
     Ok(CloseOptions {
         interleaved,
-        input_path: positional.pop(),
+        input_path,
     })
 }
 
@@ -365,21 +326,13 @@ pub(super) fn parse_jq_check_args(
     args: impl Iterator<Item = String>,
 ) -> Result<JqCheckOptions, String> {
     let args = args.collect::<Vec<_>>();
-    let (leading, filter) = match args.iter().position(|arg| arg == "--") {
-        Some(index) => {
-            let tail = &args[index + 1..];
-            if tail.len() != 1 {
-                return Err(JQ_CHECK_USAGE.to_owned());
-            }
-            (&args[..index], tail[0].clone())
+    let (filter, mut leading) = args.split_last().ok_or(JQ_CHECK_USAGE)?;
+    if let Some(index) = args.iter().position(|arg| arg == "--") {
+        if index + 1 != leading.len() {
+            return Err(JQ_CHECK_USAGE.to_owned());
         }
-        None => {
-            let (last, leading) = args.split_last().ok_or_else(|| JQ_CHECK_USAGE.to_owned())?;
-            (leading, last.clone())
-        }
-    };
-
-    let mut options = Vec::new();
+        leading = &leading[..index];
+    }
     let mut rejected = Vec::new();
     let mut index = 0;
     while index < leading.len() {
@@ -412,13 +365,12 @@ pub(super) fn parse_jq_check_args(
             1
         };
 
-        options.extend(leading[index..index + taken].iter().cloned());
         index += taken;
     }
 
     Ok(JqCheckOptions {
-        filter,
-        options,
+        filter: filter.clone(),
+        options: leading.to_vec(),
         rejected,
     })
 }
@@ -426,11 +378,8 @@ pub(super) fn parse_jq_check_args(
 pub(super) fn parse_check_args(args: impl Iterator<Item = String>) -> Result<CheckOptions, String> {
     let mut input_format = None;
     let mut profile = ToonProfile::default();
-    let mut positional = Vec::new();
-    let mut args = args.peekable();
-
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
+    let input_path = file_args(args, CHECK_USAGE, |flag, args| {
+        match flag {
             "-p" => {
                 let format = args.next().ok_or_else(|| CHECK_USAGE.to_owned())?;
                 let format = parse_input_format(&format)?;
@@ -448,20 +397,10 @@ pub(super) fn parse_check_args(args: impl Iterator<Item = String>) -> Result<Che
             value if value.starts_with("--profile=") => {
                 profile = value["--profile=".len()..].parse()?
             }
-            "--" => {
-                positional.extend(args);
-                break;
-            }
-            value if value.starts_with('-') => return Err(CHECK_USAGE.to_owned()),
-            value => positional.push(value.to_owned()),
+            _ => return Err(CHECK_USAGE.to_owned()),
         }
-    }
-
-    if positional.len() > 1 {
-        return Err(CHECK_USAGE.to_owned());
-    }
-
-    let input_path = positional.pop();
+        Ok(())
+    })?;
     let input_format = input_format.unwrap_or_else(|| detect_input_format(input_path.as_deref()));
     if matches!(input_format, Format::Json | Format::Xml | Format::Yaml) {
         return Err(CHECK_USAGE.to_owned());

@@ -15,100 +15,78 @@ export function isUnicodeScalarString(value) {
 function isCoreNumber(value) {
     return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value));
 }
-function hasPrimordialObjectKeys(prototype) {
-    const keys = ownKeys(prototype);
-    return (keys.length === objectPrototypeKeys.length &&
-        objectPrototypeKeys.every((expected) => keys.some((key) => key === expected)));
-}
-function isIntrinsicObjectPrototype(prototype) {
-    return getPrototypeOf(prototype) === null && hasPrimordialObjectKeys(prototype);
-}
-function isPlainArray(value) {
-    const prototype = getPrototypeOf(value);
-    if (!arrayIsArray(prototype))
-        return false;
-    const objectPrototype = getPrototypeOf(prototype);
-    return objectPrototype !== null && isIntrinsicObjectPrototype(objectPrototype);
-}
-function isPlainObject(value) {
-    const prototype = getPrototypeOf(value);
+function isPlainContainer(value, array) {
+    let prototype = getPrototypeOf(value);
+    if (array) {
+        if (!arrayIsArray(prototype))
+            return false;
+        prototype = getPrototypeOf(prototype);
+    }
     if (prototype === null)
-        return true;
-    return isIntrinsicObjectPrototype(prototype);
-}
-function define(target, key, value) {
-    defineProperty(target, key, {
-        value,
-        enumerable: true,
-        configurable: true,
-        writable: true,
-    });
-}
-function reserveExpansion(budget) {
-    if (budget.remaining === 0)
+        return !array;
+    if (getPrototypeOf(prototype) !== null)
         return false;
-    budget.remaining -= 1;
-    return true;
+    const keys = ownKeys(prototype);
+    return keys.length === objectPrototypeKeys.length &&
+        objectPrototypeKeys.every((key, i) => keys[i] === key || keys.includes(key));
 }
-function inspectArray(source, budget) {
-    if (!isPlainArray(source))
+function inspectContainer(source, omitUndefinedProperties, budget) {
+    const array = arrayIsArray(source);
+    if (!isPlainContainer(source, array))
         return undefined;
     // A single ownKeys trap is atomic; budgeting can only bound work after it returns.
     const keys = ownKeys(source);
-    const lengthDescriptor = getOwnPropertyDescriptor(source, 'length');
-    if (!lengthDescriptor || !('value' in lengthDescriptor) || typeof lengthDescriptor.value !== 'number') {
-        return undefined;
-    }
-    const length = lengthDescriptor.value;
     const children = [];
+    let length = 0;
+    let ordered = true;
+    if (array) {
+        const descriptor = getOwnPropertyDescriptor(source, 'length');
+        if (!descriptor || !('value' in descriptor) || typeof descriptor.value !== 'number')
+            return undefined;
+        length = descriptor.value;
+    }
     for (const key of keys) {
-        if (key === 'length')
-            continue;
-        if (typeof key !== 'string' || !/^(0|[1-9]\d*)$/.test(key))
+        if (typeof key !== 'string')
             return undefined;
-        const index = Number(key);
-        if (!Number.isSafeInteger(index) || index >= length)
+        let property = key;
+        if (array) {
+            if (key === 'length')
+                continue;
+            if (!/^(0|[1-9]\d*)$/.test(key))
+                return undefined;
+            property = Number(key);
+            if (!Number.isSafeInteger(property) || property >= length)
+                return undefined;
+            if (property !== children.length)
+                ordered = false;
+        }
+        else if (!isUnicodeScalarString(key))
             return undefined;
-        if (!reserveExpansion(budget))
-            return undefined;
-        const descriptor = getOwnPropertyDescriptor(source, key);
-        if (!descriptor?.enumerable || !('value' in descriptor))
-            return undefined;
-        children.push([index, descriptor.value]);
-    }
-    if (children.length !== length)
-        return undefined;
-    children.sort(([left], [right]) => left - right);
-    if (children.some(([index], position) => index !== position))
-        return undefined;
-    return { target: new Array(length), children };
-}
-function inspectObject(source, omitUndefinedProperties, budget) {
-    if (!isPlainObject(source))
-        return undefined;
-    const children = [];
-    // A single ownKeys trap is atomic; budgeting can only bound work after it returns.
-    for (const key of ownKeys(source)) {
-        if (typeof key !== 'string' || !isUnicodeScalarString(key))
-            return undefined;
-        if (!reserveExpansion(budget))
+        if (budget.remaining-- === 0)
             return undefined;
         const descriptor = getOwnPropertyDescriptor(source, key);
         if (!descriptor?.enumerable || !('value' in descriptor))
             return undefined;
-        if (omitUndefinedProperties && descriptor.value === undefined)
+        if (!array && omitUndefinedProperties && descriptor.value === undefined)
             continue;
-        children.push([key, descriptor.value]);
+        children.push([property, descriptor.value]);
     }
-    return { target: {}, children };
+    if (array) {
+        if (children.length !== length)
+            return undefined;
+        if (!ordered) {
+            children.sort(([a], [b]) => Number(a) - Number(b));
+            if (children.some(([key], index) => key !== index))
+                return undefined;
+        }
+    }
+    return { target: array ? new Array(length) : {}, children };
 }
 function snapshotCoreValueInternal(value, omitUndefinedProperties) {
     let result;
     const active = new WeakSet();
-    const budget = { remaining: MAX_SNAPSHOT_NODES };
-    if (!reserveExpansion(budget))
-        return undefined;
-    const tasks = [{ kind: 'value', value, assign: (next) => (result = next) }];
+    const budget = { remaining: MAX_SNAPSHOT_NODES - 1 };
+    const tasks = [{ kind: 'root', value }];
     try {
         while (tasks.length > 0) {
             const task = tasks.pop();
@@ -117,42 +95,40 @@ function snapshotCoreValueInternal(value, omitUndefinedProperties) {
                 continue;
             }
             const current = task.value;
-            if (current === null || typeof current === 'boolean') {
-                task.assign(current);
-            }
-            else if (typeof current === 'string') {
-                if (!isUnicodeScalarString(current))
-                    return undefined;
-                task.assign(current);
-            }
-            else if (typeof current === 'number') {
-                if (!isCoreNumber(current))
-                    return undefined;
-                task.assign(current);
+            let copy;
+            if (current === null ||
+                typeof current === 'boolean' ||
+                (typeof current === 'string' && isUnicodeScalarString(current)) ||
+                (typeof current === 'number' && isCoreNumber(current))) {
+                copy = current;
             }
             else if (typeof current === 'object') {
                 if (active.has(current))
                     return undefined;
                 active.add(current);
-                const inspected = arrayIsArray(current)
-                    ? inspectArray(current, budget)
-                    : inspectObject(current, omitUndefinedProperties, budget);
+                const inspected = inspectContainer(current, omitUndefinedProperties, budget);
                 if (!inspected)
                     return undefined;
-                task.assign(inspected.target);
+                const { target, children } = inspected;
+                copy = target;
                 tasks.push({ kind: 'leave', value: current });
-                for (let index = inspected.children.length - 1; index >= 0; index -= 1) {
-                    const [key, child] = inspected.children[index];
-                    tasks.push({
-                        kind: 'value',
-                        value: child,
-                        assign: (next, target = inspected.target, property = key) => define(target, property, next),
-                    });
+                for (let index = children.length - 1; index >= 0; index -= 1) {
+                    const [key, child] = children[index];
+                    tasks.push({ kind: 'value', value: child, target, key });
                 }
             }
             else {
                 return undefined;
             }
+            if (task.kind === 'root')
+                result = copy;
+            else
+                defineProperty(task.target, task.key, {
+                    value: copy,
+                    writable: true,
+                    enumerable: true,
+                    configurable: true,
+                });
         }
     }
     catch {
@@ -174,12 +150,14 @@ export function snapshotParams(value) {
         ? snapshot
         : undefined;
 }
+function snapshotObject(value) {
+    const copy = snapshotCoreValue(value);
+    return copy !== null && typeof copy === 'object' && !arrayIsArray(copy) ? copy : undefined;
+}
 export function snapshotRequestObject(value) {
-    const snapshot = snapshotCoreValue(value);
-    if (snapshot === undefined || snapshot === null || typeof snapshot !== 'object' || arrayIsArray(snapshot)) {
+    const record = snapshotObject(value);
+    if (!record)
         return undefined;
-    }
-    const record = snapshot;
     if (!hasOwn(record, 'toonrpc') || record.toonrpc !== TOONRPC_VERSION)
         return undefined;
     if (!hasOwn(record, 'method') || typeof record.method !== 'string' || record.method.length === 0) {
@@ -199,11 +177,9 @@ export function snapshotRequestObject(value) {
     return envelope;
 }
 export function snapshotErrorObject(value) {
-    const snapshot = snapshotCoreValue(value);
-    if (snapshot === undefined || snapshot === null || typeof snapshot !== 'object' || arrayIsArray(snapshot)) {
+    const record = snapshotObject(value);
+    if (!record)
         return undefined;
-    }
-    const record = snapshot;
     if (!hasOwn(record, 'code') || !hasOwn(record, 'message'))
         return undefined;
     if (typeof record.code !== 'number' ||
@@ -220,11 +196,9 @@ export function snapshotErrorObject(value) {
     };
 }
 export function snapshotResponse(value) {
-    const snapshot = snapshotCoreValue(value);
-    if (snapshot === undefined || snapshot === null || typeof snapshot !== 'object' || arrayIsArray(snapshot)) {
+    const record = snapshotObject(value);
+    if (!record)
         return undefined;
-    }
-    const record = snapshot;
     if (!hasOwn(record, 'toonrpc') || record.toonrpc !== TOONRPC_VERSION)
         return undefined;
     if (!hasOwn(record, 'id') || !isId(record.id))

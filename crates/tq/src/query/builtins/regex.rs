@@ -1,5 +1,6 @@
 use reddb_io_toon::{Array, Value};
-use regex::{Regex, RegexBuilder};
+use regex::{Captures, Regex, RegexBuilder};
+use serde_json::Value as Json;
 
 use super::super::ast::Expr;
 use super::super::eval::Env;
@@ -27,32 +28,33 @@ fn call_gsub(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>,
     substitute(arguments, input, env, true)
 }
 
-fn call_capture(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
+fn collect_matches(
+    arguments: &[Expr],
+    input: &Value,
+    env: &Env,
+    scan: bool,
+    render: fn(&str, &Regex, &Captures<'_>) -> Value,
+) -> Result<Vec<Value>, String> {
     let value = string_input(input)?;
     let (regex, flags) = evaluated_regex_and_flags(arguments, input, env)?;
-    let mut output = Vec::new();
-    for captures in regex.captures_iter(value) {
-        let matched = captures.get(0).expect("capture zero is the whole match");
-        if flags.contains('n') && matched.is_empty() {
-            continue;
-        }
-        let mut object = serde_json::Map::new();
-        for (index, name) in regex.capture_names().enumerate().skip(1) {
-            if let Some(name) = name {
-                let captured = captures
-                    .get(index)
-                    .map_or(serde_json::Value::Null, |value| {
-                        serde_json::Value::String(value.as_str().to_owned())
-                    });
-                object.insert(name.to_owned(), captured);
-            }
-        }
-        output.push(Value::from_json_value(serde_json::Value::Object(object)));
-        if !flags.contains('g') {
-            break;
-        }
-    }
-    Ok(output)
+    let limit = if scan || flags.contains('g') {
+        usize::MAX
+    } else {
+        1
+    };
+    let skip_empty = flags.contains('n');
+    Ok(regex
+        .captures_iter(value)
+        .filter(|captures| !skip_empty || !captures[0].is_empty())
+        .take(limit)
+        .map(|captures| render(value, &regex, &captures))
+        .collect())
+}
+
+fn call_capture(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
+    collect_matches(arguments, input, env, false, |_, regex, captures| {
+        named_capture_object(regex, captures)
+    })
 }
 
 fn call_test(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
@@ -67,47 +69,21 @@ fn call_test(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>,
 }
 
 fn call_match(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
-    let value = string_input(input)?;
-    let (regex, flags) = evaluated_regex_and_flags(arguments, input, env)?;
-    let captures = regex.captures_iter(value);
-    let mut output = Vec::new();
-    for capture in captures {
-        let matched = capture.get(0).expect("capture zero is the whole match");
-        if flags.contains('n') && matched.is_empty() {
-            continue;
-        }
-        output.push(match_object(value, &regex, &capture));
-        if !flags.contains('g') {
-            break;
-        }
-    }
-    Ok(output)
+    collect_matches(arguments, input, env, false, match_object)
 }
 
 fn call_scan(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
-    let value = string_input(input)?;
-    let (regex, flags) = evaluated_regex_and_flags(arguments, input, env)?;
-    let mut output = Vec::new();
-    for captures in regex.captures_iter(value) {
-        let matched = captures.get(0).expect("capture zero is the whole match");
-        if flags.contains('n') && matched.is_empty() {
-            continue;
-        }
+    collect_matches(arguments, input, env, true, |_, _, captures| {
         if captures.len() == 1 {
-            output.push(Value::String(matched.as_str().to_owned()));
-        } else {
-            output.push(Value::Array(Array::List(
-                (1..captures.len())
-                    .map(|index| {
-                        captures.get(index).map_or(Value::Null, |capture| {
-                            Value::String(capture.as_str().to_owned())
-                        })
-                    })
-                    .collect(),
-            )));
+            return Value::String(captures[0].to_owned());
         }
-    }
-    Ok(output)
+        let values = captures
+            .iter()
+            .skip(1)
+            .map(|m| m.map_or(Value::Null, |m| Value::String(m.as_str().to_owned())))
+            .collect();
+        Value::Array(Array::List(values))
+    })
 }
 
 fn call_splits(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
@@ -155,7 +131,7 @@ fn substitute(
         if replacements.is_empty() {
             return Ok(Vec::new());
         }
-        pieces.push((value[end..matched.start()].to_owned(), replacements));
+        pieces.push((&value[end..matched.start()], replacements));
         end = matched.end();
         if !replace_all {
             break;
@@ -187,19 +163,14 @@ fn substitute(
     Ok(outputs)
 }
 
-fn named_capture_object(regex: &Regex, captures: &regex::Captures<'_>) -> Value {
-    let mut object = serde_json::Map::new();
-    for (index, name) in regex.capture_names().enumerate().skip(1) {
-        if let Some(name) = name {
-            let captured = captures
-                .get(index)
-                .map_or(serde_json::Value::Null, |value| {
-                    serde_json::Value::String(value.as_str().to_owned())
-                });
-            object.insert(name.to_owned(), captured);
-        }
-    }
-    Value::from_json_value(serde_json::Value::Object(object))
+fn named_capture_object(regex: &Regex, captures: &Captures<'_>) -> Value {
+    let pairs = regex
+        .capture_names()
+        .zip(captures.iter())
+        .filter_map(|(name, matched)| {
+            Some((name?.to_owned(), Json::from(matched.map(|m| m.as_str()))))
+        });
+    Value::from_json_value(Json::Object(pairs.collect()))
 }
 
 fn regex_split(value: &str, regex: &Regex, ignore_empty_matches: bool) -> Vec<String> {
@@ -238,69 +209,35 @@ fn evaluated_pattern(
     compile_regex(&pattern, &flags).map(|regex| (regex, flags))
 }
 
-fn match_object(value: &str, regex: &Regex, captures: &regex::Captures<'_>) -> Value {
-    let matched = captures.get(0).expect("capture zero is the whole match");
-    let mut object = serde_json::Map::new();
-    object.insert(
-        "offset".to_owned(),
-        character_number(value, matched.start()),
-    );
-    object.insert(
-        "length".to_owned(),
-        serde_json::Value::from(matched.as_str().chars().count()),
-    );
-    object.insert(
-        "string".to_owned(),
-        serde_json::Value::String(matched.as_str().to_owned()),
-    );
-
-    let names = regex.capture_names().skip(1);
-    let capture_values = names
-        .enumerate()
-        .map(|(index, name)| capture_object(value, captures.get(index + 1), name))
-        .collect();
-    object.insert(
-        "captures".to_owned(),
-        serde_json::Value::Array(capture_values),
-    );
-    Value::from_json_value(serde_json::Value::Object(object))
+fn match_fields(value: &str, matched: Option<regex::Match<'_>>) -> serde_json::Map<String, Json> {
+    let fields = match matched {
+        Some(m) => [
+            ("offset", Json::from(value[..m.start()].chars().count())),
+            ("length", Json::from(m.as_str().chars().count())),
+            ("string", Json::from(m.as_str())),
+        ],
+        None => [
+            ("offset", (-1).into()),
+            ("string", Json::Null),
+            ("length", 0.into()),
+        ],
+    };
+    fields.into_iter().map(|(k, v)| (k.into(), v)).collect()
 }
 
-fn capture_object(
-    value: &str,
-    matched: Option<regex::Match<'_>>,
-    name: Option<&str>,
-) -> serde_json::Value {
-    let mut object = serde_json::Map::new();
-    if let Some(matched) = matched {
-        object.insert(
-            "offset".to_owned(),
-            character_number(value, matched.start()),
-        );
-        object.insert(
-            "length".to_owned(),
-            serde_json::Value::from(matched.as_str().chars().count()),
-        );
-        object.insert(
-            "string".to_owned(),
-            serde_json::Value::String(matched.as_str().to_owned()),
-        );
-    } else {
-        object.insert("offset".to_owned(), serde_json::Value::from(-1));
-        object.insert("string".to_owned(), serde_json::Value::Null);
-        object.insert("length".to_owned(), serde_json::Value::from(0));
-    }
-    object.insert(
-        "name".to_owned(),
-        name.map_or(serde_json::Value::Null, |name| {
-            serde_json::Value::String(name.to_owned())
-        }),
-    );
-    serde_json::Value::Object(object)
-}
-
-fn character_number(value: &str, byte_offset: usize) -> serde_json::Value {
-    serde_json::Value::from(value[..byte_offset].chars().count())
+fn match_object(value: &str, regex: &Regex, captures: &Captures<'_>) -> Value {
+    let mut object = match_fields(value, captures.get(0));
+    let groups = regex
+        .capture_names()
+        .zip(captures.iter())
+        .skip(1)
+        .map(|(name, matched)| {
+            let mut group = match_fields(value, matched);
+            group.insert("name".into(), name.into());
+            Json::Object(group)
+        });
+    object.insert("captures".into(), Json::Array(groups.collect()));
+    Value::from_json_value(Json::Object(object))
 }
 
 fn compile_regex(pattern: &str, flags: &str) -> Result<Regex, String> {
@@ -314,11 +251,8 @@ fn compile_regex(pattern: &str, flags: &str) -> Result<Regex, String> {
             // jq names these from the matched text's perspective: `m` lets
             // dot cross lines. Rust already gives `s` its whole-text anchor
             // semantics by default; `p` combines those two modes.
-            'm' => {
-                builder.dot_matches_new_line(true);
-            }
             's' => {}
-            'p' => {
+            'm' | 'p' => {
                 builder.dot_matches_new_line(true);
             }
             'x' => {

@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use reddb_io_toon::Value;
 
-use super::ast::{AssignOp, BinaryOp, Expr, Pattern};
+use super::ast::{BinaryOp, Expr, Pattern};
 use super::builtins;
 use super::lexer::{lex, StringPart, Token};
 
@@ -47,33 +47,41 @@ impl Parser {
     }
 
     fn parse_pipe(&mut self) -> Result<Expr, String> {
+        self.parse_pipeline(false)
+    }
+
+    fn parse_pipeline(&mut self, item: bool) -> Result<Expr, String> {
         if self.consume_keyword("def") {
-            return self.parse_definition(false);
+            return self.parse_definition(item);
         }
-        let expression = self.parse_comma()?;
+        let expression = if item {
+            self.parse_alternative()?
+        } else {
+            self.parse_comma()?
+        };
         if self.consume_keyword("as") {
             let pattern = self.parse_pattern()?;
             self.expect(Token::Pipe)?;
-            let body = self.parse_pipe()?;
+            let body = self.parse_pipeline(item)?;
             return Ok(Expr::Bind(Box::new(expression), pattern, Box::new(body)));
         }
         if self.consume(&Token::Pipe) {
-            let right = self.parse_pipe()?;
+            let right = self.parse_pipeline(item)?;
             return Ok(Expr::Pipe(Box::new(expression), Box::new(right)));
         }
         Ok(expression)
     }
 
     fn parse_comma(&mut self) -> Result<Expr, String> {
-        let mut expressions = vec![self.parse_alternative()?];
+        let first = self.parse_alternative()?;
+        if !self.consume(&Token::Comma) {
+            return Ok(first);
+        }
+        let mut expressions = vec![first, self.parse_alternative()?];
         while self.consume(&Token::Comma) {
             expressions.push(self.parse_alternative()?);
         }
-        if expressions.len() == 1 {
-            Ok(expressions.pop().expect("one expression exists"))
-        } else {
-            Ok(Expr::Comma(expressions))
-        }
+        Ok(Expr::Comma(expressions))
     }
 
     fn parse_alternative(&mut self) -> Result<Expr, String> {
@@ -89,85 +97,45 @@ impl Parser {
     /// tighter: `a = b = c` is rejected rather than grouped, and `a = b // c`
     /// still groups as `(a = b) // c` because `//` binds looser.
     fn parse_assignment(&mut self) -> Result<Expr, String> {
-        let expression = self.parse_or()?;
-        let Some(operator) = self.match_assignment_operator() else {
-            return Ok(expression);
+        let left = self.parse_binary(1)?;
+        let Some(&Token::Assign(operator)) = self.peek() else {
+            return Ok(left);
         };
-        let right = self.parse_or()?;
+        self.index += 1;
         Ok(Expr::Assign(
             operator,
-            Box::new(expression),
-            Box::new(right),
+            Box::new(left),
+            Box::new(self.parse_binary(1)?),
         ))
     }
 
-    fn match_assignment_operator(&mut self) -> Option<AssignOp> {
-        let &Token::Assign(operator) = self.peek()? else {
-            return None;
-        };
-        self.index += 1;
-        Some(operator)
-    }
-
-    fn parse_or(&mut self) -> Result<Expr, String> {
-        let mut expression = self.parse_and()?;
-        while self.consume_keyword("or") {
-            let right = self.parse_and()?;
-            expression = Expr::Binary(BinaryOp::Or, Box::new(expression), Box::new(right));
-        }
-        Ok(expression)
-    }
-
-    fn parse_and(&mut self) -> Result<Expr, String> {
-        let mut expression = self.parse_comparison()?;
-        while self.consume_keyword("and") {
-            let right = self.parse_comparison()?;
-            expression = Expr::Binary(BinaryOp::And, Box::new(expression), Box::new(right));
-        }
-        Ok(expression)
-    }
-
-    fn parse_comparison(&mut self) -> Result<Expr, String> {
-        let mut expression = self.parse_additive()?;
-        while let Some(operator) = self.match_comparison_operator() {
-            let right = self.parse_additive()?;
-            expression = Expr::Binary(operator, Box::new(expression), Box::new(right));
-        }
-        Ok(expression)
-    }
-
-    fn parse_additive(&mut self) -> Result<Expr, String> {
-        let mut expression = self.parse_multiplicative()?;
-        loop {
-            let operator = if self.consume(&Token::Plus) {
-                BinaryOp::Add
-            } else if self.consume(&Token::Minus) {
-                BinaryOp::Subtract
-            } else {
-                break;
+    fn parse_binary(&mut self, minimum: u8) -> Result<Expr, String> {
+        let mut left = self.parse_unary()?;
+        while let Some(token) = self.peek() {
+            let (precedence, op) = match token {
+                Token::Ident(word) if word == "or" => (1, BinaryOp::Or),
+                Token::Ident(word) if word == "and" => (2, BinaryOp::And),
+                Token::EqualEqual => (3, BinaryOp::Equal),
+                Token::NotEqual => (3, BinaryOp::NotEqual),
+                Token::Greater => (3, BinaryOp::Greater),
+                Token::GreaterEqual => (3, BinaryOp::GreaterEqual),
+                Token::Less => (3, BinaryOp::Less),
+                Token::LessEqual => (3, BinaryOp::LessEqual),
+                Token::Plus => (4, BinaryOp::Add),
+                Token::Minus => (4, BinaryOp::Subtract),
+                Token::Star => (5, BinaryOp::Multiply),
+                Token::Slash => (5, BinaryOp::Divide),
+                Token::Percent => (5, BinaryOp::Modulo),
+                _ => break,
             };
-            let right = self.parse_multiplicative()?;
-            expression = Expr::Binary(operator, Box::new(expression), Box::new(right));
-        }
-        Ok(expression)
-    }
-
-    fn parse_multiplicative(&mut self) -> Result<Expr, String> {
-        let mut expression = self.parse_unary()?;
-        loop {
-            let operator = if self.consume(&Token::Star) {
-                BinaryOp::Multiply
-            } else if self.consume(&Token::Slash) {
-                BinaryOp::Divide
-            } else if self.consume(&Token::Percent) {
-                BinaryOp::Modulo
-            } else {
+            if precedence < minimum {
                 break;
-            };
-            let right = self.parse_unary()?;
-            expression = Expr::Binary(operator, Box::new(expression), Box::new(right));
+            }
+            self.index += 1;
+            let right = self.parse_binary(precedence + 1)?;
+            left = Expr::Binary(op, Box::new(left), Box::new(right));
         }
-        Ok(expression)
+        Ok(left)
     }
 
     fn parse_unary(&mut self) -> Result<Expr, String> {
@@ -375,10 +343,10 @@ impl Parser {
             "empty" => Ok(Expr::Empty),
             "env" => Ok(Expr::Environment),
             "false" => Ok(Expr::Literal(Value::Bool(false))),
-            "foreach" => self.parse_foreach(),
+            "foreach" => self.parse_fold(true),
             "if" => self.parse_conditional(),
             "null" => Ok(Expr::Literal(Value::Null)),
-            "reduce" => self.parse_reduce(),
+            "reduce" => self.parse_fold(false),
             "true" => Ok(Expr::Literal(Value::Bool(true))),
             "try" => self.parse_try(),
             _ => self.parse_call(name),
@@ -416,43 +384,28 @@ impl Parser {
         Ok(Expr::Try(Box::new(expression), handler))
     }
 
-    fn parse_reduce(&mut self) -> Result<Expr, String> {
-        let generator = self.parse_comma()?;
+    fn parse_fold(&mut self, foreach: bool) -> Result<Expr, String> {
+        let generator = Box::new(self.parse_comma()?);
         self.expect_keyword("as")?;
         let pattern = self.parse_pattern()?;
         self.expect(Token::LParen)?;
-        let initial = self.parse_pipe()?;
+        let initial = Box::new(self.parse_pipe()?);
         self.expect(Token::Semicolon)?;
-        let update = self.parse_pipe()?;
-        self.expect(Token::RParen)?;
-        Ok(Expr::Reduce {
-            generator: Box::new(generator),
-            pattern,
-            initial: Box::new(initial),
-            update: Box::new(update),
-        })
-    }
-
-    fn parse_foreach(&mut self) -> Result<Expr, String> {
-        let generator = self.parse_comma()?;
-        self.expect_keyword("as")?;
-        let pattern = self.parse_pattern()?;
-        self.expect(Token::LParen)?;
-        let initial = self.parse_pipe()?;
-        self.expect(Token::Semicolon)?;
-        let update = self.parse_pipe()?;
-        let extract = if self.consume(&Token::Semicolon) {
-            self.parse_pipe()?
+        let update = Box::new(self.parse_pipe()?);
+        let extract = if !foreach {
+            None
+        } else if self.consume(&Token::Semicolon) {
+            Some(Box::new(self.parse_pipe()?))
         } else {
-            Expr::Identity
+            Some(Box::new(Expr::Identity))
         };
         self.expect(Token::RParen)?;
-        Ok(Expr::Foreach {
-            generator: Box::new(generator),
+        Ok(Expr::Fold {
+            generator,
             pattern,
-            initial: Box::new(initial),
-            update: Box::new(update),
-            extract: Box::new(extract),
+            initial,
+            update,
+            extract,
         })
     }
 
@@ -466,11 +419,7 @@ impl Parser {
         self.expect(Token::Colon)?;
         let body = self.parse_pipe()?;
         self.expect(Token::Semicolon)?;
-        let rest = if item {
-            self.parse_pipe_item()?
-        } else {
-            self.parse_pipe()?
-        };
+        let rest = self.parse_pipeline(item)?;
         Ok(Expr::Def {
             name,
             parameters: parameters
@@ -535,7 +484,7 @@ impl Parser {
 
         let mut items = Vec::new();
         loop {
-            items.push(self.parse_pipe_item()?);
+            items.push(self.parse_pipeline(true)?);
             if self.consume(&Token::Comma) {
                 continue;
             }
@@ -558,7 +507,7 @@ impl Parser {
                 token => return Err(format!("expected object key, got `{token:?}`")),
             };
             self.expect(Token::Colon)?;
-            fields.push((key, self.parse_pipe_item()?));
+            fields.push((key, self.parse_pipeline(true)?));
             if self.consume(&Token::Comma) {
                 continue;
             }
@@ -566,38 +515,6 @@ impl Parser {
             break;
         }
         Ok(Expr::Object(fields))
-    }
-
-    fn parse_pipe_item(&mut self) -> Result<Expr, String> {
-        if self.consume_keyword("def") {
-            return self.parse_definition(true);
-        }
-        let expression = self.parse_alternative()?;
-        if self.consume_keyword("as") {
-            let pattern = self.parse_pattern()?;
-            self.expect(Token::Pipe)?;
-            let body = self.parse_pipe_item()?;
-            return Ok(Expr::Bind(Box::new(expression), pattern, Box::new(body)));
-        }
-        if self.consume(&Token::Pipe) {
-            let right = self.parse_pipe_item()?;
-            return Ok(Expr::Pipe(Box::new(expression), Box::new(right)));
-        }
-        Ok(expression)
-    }
-
-    fn match_comparison_operator(&mut self) -> Option<BinaryOp> {
-        let operator = match self.peek()? {
-            Token::EqualEqual => BinaryOp::Equal,
-            Token::Greater => BinaryOp::Greater,
-            Token::GreaterEqual => BinaryOp::GreaterEqual,
-            Token::Less => BinaryOp::Less,
-            Token::LessEqual => BinaryOp::LessEqual,
-            Token::NotEqual => BinaryOp::NotEqual,
-            _ => return None,
-        };
-        self.index += 1;
-        Some(operator)
     }
 
     fn expect_ident(&mut self) -> Result<String, String> {

@@ -1,5 +1,6 @@
 import { ToonDecodeError, ToonError } from '../errors.js';
 import { decodeFromLines } from './stream.js';
+import { linesFromString } from '../lexical.js';
 /** Reports incomplete v4.4 TOON and TOONL without weakening fail-fast decode. */
 export function detectTruncation(input, options = {}) {
     const format = options.format ?? 'toon';
@@ -14,39 +15,18 @@ export function detectTruncation(input, options = {}) {
         return completeReport();
     }
     catch (error) {
-        const mismatch = arrayMismatch(error);
-        if (mismatch !== undefined)
-            return mismatch;
-        return {
-            complete: false,
-            kind: 'invalid',
-            line: error instanceof ToonDecodeError || error instanceof ToonError ? error.line ?? 1 : 1,
-            declared: null,
-            actual: null,
-            message: error instanceof ToonDecodeError || error instanceof ToonError
-                ? `line ${error.line ?? 1}: ${error.reason}`
-                : error instanceof Error ? error.message : String(error),
-        };
-    }
-}
-function arrayMismatch(error) {
-    if (!(error instanceof ToonDecodeError || error instanceof ToonError))
-        return undefined;
-    const match = /^expected (\d+) (inline-form values|list items|tabular rows|entry rows), but got (\d+)$/.exec(error.reason);
-    if (match === null)
-        return undefined;
-    return mismatchReport(error.line ?? 1, Number(match[1]), Number(match[3]), match[2] === 'inline-form values' ? 'items' : 'rows');
-}
-function* linesFromString(input) {
-    let start = 0;
-    while (true) {
-        const end = input.indexOf('\n', start);
-        if (end === -1) {
-            yield input.slice(start);
-            return;
+        if (!(error instanceof ToonDecodeError || error instanceof ToonError)) {
+            const message = error instanceof Error ? error.message : String(error);
+            return truncatedReport('invalid', 1, null, null, message);
         }
-        yield input.slice(start, end);
-        start = end + 1;
+        const line = error.line ?? 1;
+        const match = /^expected (\d+) (inline-form values|list items|tabular rows|entry rows), but got (\d+)$/.exec(error.reason);
+        if (!match)
+            return truncatedReport('invalid', line, null, null, `line ${line}: ${error.reason}`);
+        const declared = Number(match[1]);
+        const actual = Number(match[3]);
+        const unit = match[2] === 'inline-form values' ? 'items' : 'rows';
+        return truncatedReport('array_length_mismatch', line, declared, actual, `declared ${declared} ${unit} but received ${actual}`);
     }
 }
 function detectToonlTruncation(input) {
@@ -77,16 +57,6 @@ function detectToonlTruncation(input) {
     return open === undefined
         ? completeReport()
         : truncatedReport('toonl_missing_trailer', open.line, null, open.actual, `stream ended without a trailer after ${open.actual} rows`);
-}
-function mismatchReport(line, declared, actual, unit) {
-    return {
-        complete: false,
-        kind: 'array_length_mismatch',
-        line,
-        declared,
-        actual,
-        message: `declared ${declared} ${unit} but received ${actual}`,
-    };
 }
 function truncatedReport(kind, line, declared, actual, message) {
     return { complete: false, kind, line, declared, actual, message };

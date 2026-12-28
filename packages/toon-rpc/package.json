@@ -73,6 +73,7 @@
     "url": "https://github.com/reddb-io/toon/issues"
   },
   "devDependencies": {
+    "@reddb-io/toon": "workspace:*",
     "@types/node": "22.10.2",
     "@types/ws": "^8.5.10",
     "ajv": "8.17.1",

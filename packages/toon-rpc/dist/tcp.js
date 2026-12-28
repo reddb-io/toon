@@ -8,52 +8,35 @@
  * arbitrary chunk splits.
  */
 import * as net from 'node:net';
-import { FrameDecoder, encodeFrame } from './framing.js';
-import { DocumentQueue, abortError, asTransportError, raceSignal } from './internal.js';
-import { resolveLimits } from './limits.js';
+import { FramedQueue } from './framed-transport.js';
+import { asTransportError } from './internal.js';
 export class TcpTransport {
     kind = 'duplex';
-    options;
     documents;
-    decoder;
+    options;
     socket;
-    openPromise;
     closePromise;
-    failure;
     constructor(options) {
         if (!options.connect && (options.host === undefined || options.port === undefined)) {
             throw new TypeError('TcpTransport needs host and port, or a connect factory');
         }
+        this.documents = new FramedQueue(options.limits);
         this.options = options;
-        const limits = resolveLimits(options.limits);
-        this.documents = new DocumentQueue(limits.maxQueuedDocuments);
-        this.decoder = new FrameDecoder({ maxFrameBytes: limits.maxFrameBytes });
     }
     open(options) {
-        this.openPromise ??= raceSignal(this.connect(), options?.signal);
-        return this.openPromise;
+        return this.documents.open(() => this.connect(), options);
+    }
+    receive(options) {
+        return this.documents.iterate(options);
     }
     async send(document, options) {
         await this.open(options);
-        if (options?.signal?.aborted)
-            throw abortError();
-        if (this.failure)
-            throw this.failure;
+        this.documents.checkSend(options);
         const socket = this.socket;
         if (!socket || socket.destroyed || socket.writableEnded) {
             throw new Error('TOON-RPC TCP transport is not open');
         }
-        await new Promise((resolve, reject) => {
-            socket.write(encodeFrame(document), (error) => {
-                if (error)
-                    reject(asTransportError(error));
-                else
-                    resolve();
-            });
-        });
-    }
-    receive(options) {
-        return this.documents.iterate(options);
+        await this.documents.write(socket, document);
     }
     close() {
         this.closePromise ??= new Promise((resolve) => {
@@ -90,45 +73,25 @@ export class TcpTransport {
                 onConnect();
             else
                 socket.once('connect', onConnect);
-            socket.on('data', (chunk) => {
-                try {
-                    for (const document of this.decoder.push(chunk)) {
-                        this.documents.push(document);
-                    }
-                }
-                catch (error) {
-                    this.failWith(asTransportError(error));
-                    socket.destroy();
-                }
-            });
+            const destroy = () => socket.destroy();
+            socket.on('data', (chunk) => this.documents.read(chunk, destroy));
             socket.on('error', (error) => {
                 const failure = asTransportError(error);
                 if (!settled) {
                     settled = true;
                     reject(failure);
                 }
-                this.failWith(failure);
+                this.documents.failWith(failure);
             });
             socket.on('close', () => {
                 if (!settled) {
                     settled = true;
-                    reject(this.failure ?? new Error('TCP connection closed before opening'));
+                    reject(this.documents.error ?? new Error('TCP connection closed before opening'));
                     return;
                 }
-                try {
-                    if (!this.failure)
-                        this.decoder.finish();
-                    this.documents.end();
-                }
-                catch (error) {
-                    this.failWith(asTransportError(error));
-                }
+                this.documents.finish();
             });
         });
-    }
-    failWith(error) {
-        this.failure ??= error;
-        this.documents.fail(error);
     }
 }
 export function createTcpTransport(options) {

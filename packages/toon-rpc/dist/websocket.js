@@ -11,28 +11,22 @@
  * codes against. Pass the implementation via `options.webSocket` where the
  * global is absent (Node below 22, or to inject a test double).
  */
-import { DocumentQueue, abortError, asTransportError, raceSignal } from './internal.js';
-import { resolveLimits } from './limits.js';
+import { TransportQueue, asTransportError } from './internal.js';
 const WS_OPEN = 1;
 export class WebSocketTransport {
     kind = 'duplex';
+    documents;
     url;
     implementation;
-    documents;
-    maxMessageBytes;
     socket;
-    openPromise;
     closePromise;
     resolveClosed;
     closed = new Promise((resolve) => {
         this.resolveClosed = resolve;
     });
-    failure;
     constructor(options) {
+        this.documents = new TransportQueue(options.limits);
         this.url = String(options.url);
-        const limits = resolveLimits(options.limits);
-        this.documents = new DocumentQueue(limits.maxQueuedDocuments);
-        this.maxMessageBytes = limits.maxFrameBytes;
         const implementation = options.webSocket ?? globalThis.WebSocket;
         if (!implementation) {
             throw new Error('No WebSocket implementation available; pass options.webSocket');
@@ -40,23 +34,19 @@ export class WebSocketTransport {
         this.implementation = implementation;
     }
     open(options) {
-        this.openPromise ??= raceSignal(this.connect(), options?.signal);
-        return this.openPromise;
+        return this.documents.open(() => this.connect(), options);
+    }
+    receive(options) {
+        return this.documents.iterate(options);
     }
     async send(document, options) {
         await this.open(options);
-        if (options?.signal?.aborted)
-            throw abortError();
-        if (this.failure)
-            throw this.failure;
+        this.documents.checkSend(options);
         const socket = this.socket;
         if (!socket || socket.readyState !== WS_OPEN) {
             throw new Error('TOON-RPC WebSocket transport is not open');
         }
         socket.send(document);
-    }
-    receive(options) {
-        return this.documents.iterate(options);
     }
     close() {
         this.closePromise ??= (async () => {
@@ -89,56 +79,44 @@ export class WebSocketTransport {
             }
             this.socket = socket;
             socket.binaryType = 'arraybuffer';
-            let settled = false;
+            let opening = true;
             socket.addEventListener('open', () => {
-                settled = true;
+                opening = false;
                 resolve();
             }, { once: true });
             socket.addEventListener('error', (event) => {
                 const error = asTransportError(event?.error ?? new Error(event?.message ?? 'WebSocket error'));
-                if (!settled) {
-                    settled = true;
+                if (opening)
                     reject(error);
-                }
-                this.failWith(error);
+                opening = false;
+                this.documents.failWith(error);
             });
             socket.addEventListener('close', () => {
-                if (!settled) {
-                    settled = true;
+                if (opening)
                     reject(new Error('WebSocket closed before opening'));
-                }
+                opening = false;
                 this.documents.end();
                 this.resolveClosed?.();
             });
             socket.addEventListener('message', (event) => {
                 const document = normalizeFramePayload(event.data);
-                if (document instanceof Uint8Array && document.length > this.maxMessageBytes) {
-                    this.failWith(new Error('TOON-RPC WebSocket message exceeds the size limit'));
-                    try {
-                        socket.close(1009, 'message too big');
-                    }
-                    catch {
-                        // The failure is already recorded; closing is best-effort.
-                    }
-                    return;
-                }
-                if (document instanceof Uint8Array) {
+                if (document instanceof Uint8Array && !(document.length > this.documents.limits.maxFrameBytes)) {
                     this.documents.push(document);
                     return;
                 }
-                this.failWith(document);
+                const unsupported = document instanceof Error;
+                this.documents.failWith(unsupported ? document : new Error('TOON-RPC WebSocket message exceeds the size limit'));
                 try {
-                    socket.close(1003, 'unsupported frame payload');
+                    if (unsupported)
+                        socket.close(1003, 'unsupported frame payload');
+                    else
+                        socket.close(1009, 'message too big');
                 }
                 catch {
                     // The failure is already recorded; closing is best-effort.
                 }
             });
         });
-    }
-    failWith(error) {
-        this.failure ??= error;
-        this.documents.fail(error);
     }
 }
 export function createWebSocketTransport(options) {

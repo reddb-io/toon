@@ -1,227 +1,74 @@
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct TabularShape {
-    fields: Vec<HeaderFieldShape>,
-    paths: Vec<ColumnPath>,
+// ---------------------------------------------------------------------------
+// Shape detection
+// ---------------------------------------------------------------------------
+
+struct Column<'a> {
+    name: &'a str,
+    kind: ColumnKind<'a>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct HeaderFieldShape {
-    key: String,
-    list_delimiter: Option<char>,
-    fixed_len: Option<usize>,
-    child_table: bool,
-    children: Vec<HeaderFieldShape>,
+enum ColumnKind<'a> {
+    Scalar,
+    List(char),
+    Fixed(usize),
+    Nested(Vec<Column<'a>>),
+    ChildTable(Vec<Column<'a>>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ColumnPath {
-    path: Vec<String>,
-    list_delimiter: Option<char>,
-    fixed_len: Option<usize>,
-    child_fields: Vec<HeaderFieldShape>,
-}
-
-/// The only inputs tabular shape detection reads. The encoder hands it these
-/// four values, so shape detection never depends on the encoder's own option
-/// struct. Nested field groups are canonical, so there is no switch for them.
-#[derive(Debug, Clone, Copy)]
-struct ShapeOptions {
-    primitive_array_columns: bool,
-    object_array_columns: bool,
-    delimiter: char,
-    max_depth: usize,
-}
-
-fn tabular_shape(
-    values: &[Value],
-    options: ShapeOptions,
-    depth: usize,
-) -> Result<Option<TabularShape>, EncodeError> {
-    if let Some(shape) = matrix_shape(values, options) {
-        return Ok(Some(shape));
-    }
-    let Some(fields) = object_shape(values, options, depth)? else {
-        return Ok(None);
-    };
-    let mut paths = Vec::new();
-    collect_leaf_paths(&fields, &mut Vec::new(), &mut paths);
-    Ok(Some(TabularShape { fields, paths }))
-}
-
-
-fn object_shape(
-    values: &[Value],
-    options: ShapeOptions,
-    depth: usize,
-) -> Result<Option<Vec<HeaderFieldShape>>, EncodeError> {
-    check_encode_depth(depth, options.delimiter, options.max_depth)?;
-    let Some(Value::Object(first)) = values.first() else {
-        return Ok(None);
-    };
-    if first.fields.is_empty() {
-        return Ok(None);
-    }
-    let mut fields = first
-        .fields
-        .iter()
-        .map(|field| HeaderFieldShape {
-            key: field.key.clone(),
-            list_delimiter: None,
-            fixed_len: None,
-            child_table: false,
-            children: Vec::new(),
-        })
-        .collect::<Vec<_>>();
-
-    for value in values {
-        let Value::Object(document) = value else {
-            return Ok(None);
-        };
-        if document.fields.len() != fields.len() {
-            return Ok(None);
-        }
-        if fields
-            .iter()
-            .any(|field| document.get(&field.key).is_none())
-        {
-            return Ok(None);
+fn tabular_shape<'a>(rows: &[&'a Value], options: &EncodeOptions) -> Option<Vec<Column<'a>>> {
+    if options.object_array_columns {
+        if let Some(width) = matrix_column_shape(rows) {
+            return Some(vec![Column { name: "values", kind: ColumnKind::Fixed(width) }]);
         }
     }
-
-    for field in &mut fields {
-        let cells = values
-            .iter()
-            .map(|value| {
-                let Value::Object(document) = value else {
-                    unreachable!("shape check already matched objects");
-                };
-                document
-                    .get(&field.key)
-                    .expect("shape check already matched keys")
-                    .clone()
-            })
-            .collect::<Vec<_>>();
-        if cells.iter().all(Value::is_primitive) {
-            continue;
-        }
-        if options.primitive_array_columns
-            && cells.iter().all(|cell| match cell {
-                Value::Array(array) => array.values().iter().all(Value::is_primitive),
-                _ => false,
-            })
-        {
-            field.list_delimiter = Some(';');
-            continue;
-        }
-        if options.object_array_columns && cells.iter().all(|cell| matches!(cell, Value::Array(_)))
-        {
-            if let Some(fixed_len) = matrix_column_shape(&cells) {
-                field.fixed_len = Some(fixed_len);
-                continue;
-            }
-            let child_values = cells
-                .iter()
-                .flat_map(|cell| match cell {
-                    Value::Array(array) => array.values().to_vec(),
-                    _ => unreachable!("checked arrays"),
-                })
-                .collect::<Vec<_>>();
-            if let Some(children) = object_shape(&child_values, options, depth + 1)? {
-                field.children = children;
-                field.child_table = true;
-                continue;
-            }
-        }
-        let Some(children) = object_shape(&cells, options, depth + 1)? else {
-            return Ok(None);
-        };
-        field.children = children;
-    }
-
-    Ok(Some(fields))
+    object_shape(rows, options)
 }
 
-fn matrix_shape(values: &[Value], options: ShapeOptions) -> Option<TabularShape> {
-    if !options.object_array_columns {
+fn object_shape<'a>(rows: &[&'a Value], options: &EncodeOptions) -> Option<Vec<Column<'a>>> {
+    let first = rows.first()?.as_object()?;
+    if first.is_empty() || !rows.iter().all(|row| row.as_object().is_some_and(|doc| doc.len() == first.len())) {
         return None;
     }
-    let fixed_len = matrix_column_shape(values)?;
-    let fields = vec![HeaderFieldShape {
-        key: "values".to_owned(),
-        list_delimiter: None,
-        fixed_len: Some(fixed_len),
-        child_table: false,
-        children: Vec::new(),
-    }];
-    let paths = vec![ColumnPath {
-        path: Vec::new(),
-        list_delimiter: None,
-        fixed_len: Some(fixed_len),
-        child_fields: Vec::new(),
-    }];
-    Some(TabularShape { fields, paths })
-}
-
-fn matrix_column_shape(values: &[Value]) -> Option<usize> {
-    let first_len = match values.first()? {
-        Value::Array(array) if !array.values().is_empty() => array.values().len(),
-        _ => return None,
-    };
-    values
-        .iter()
-        .all(|value| match value {
-            Value::Array(array) => {
-                array.values().len() == first_len && array.values().iter().all(Value::is_primitive)
+    let mut columns = Vec::with_capacity(first.len());
+    for field in &first.fields {
+        let cells = rows.iter()
+            .map(|row| row.as_object()?.get(&field.key))
+            .collect::<Option<Vec<_>>>()?;
+        let kind = if cells.iter().all(|cell| cell.is_primitive()) {
+            ColumnKind::Scalar
+        } else if cells.iter().all(|cell| cell.as_array().is_some()) {
+            if options.primitive_array_columns && cells.iter().all(|cell| {
+                cell.as_array().unwrap().as_slice().iter().all(Value::is_primitive)
+            }) {
+                ColumnKind::List(';')
+            } else if !options.object_array_columns {
+                return None;
+            } else if let Some(width) = matrix_column_shape(&cells) {
+                ColumnKind::Fixed(width)
+            } else {
+                let children = cells.iter().flat_map(|v| v.as_array().unwrap().as_slice()).collect::<Vec<_>>();
+                ColumnKind::ChildTable(object_shape(&children, options)?)
             }
-            _ => false,
-        })
-        .then_some(first_len)
-}
-
-fn collect_leaf_paths(
-    fields: &[HeaderFieldShape],
-    prefix: &mut Vec<String>,
-    paths: &mut Vec<ColumnPath>,
-) {
-    for field in fields {
-        prefix.push(field.key.clone());
-        if field.child_table {
-            paths.push(ColumnPath {
-                path: prefix.clone(),
-                list_delimiter: field.list_delimiter,
-                fixed_len: field.fixed_len,
-                child_fields: field.children.clone(),
-            });
-        } else if let Some(fixed_len) = field.fixed_len {
-            paths.push(ColumnPath {
-                path: prefix.clone(),
-                list_delimiter: None,
-                fixed_len: Some(fixed_len),
-                child_fields: Vec::new(),
-            });
-        } else if field.children.is_empty() {
-            paths.push(ColumnPath {
-                path: prefix.clone(),
-                list_delimiter: field.list_delimiter,
-                fixed_len: None,
-                child_fields: Vec::new(),
-            });
         } else {
-            collect_leaf_paths(&field.children, prefix, paths);
-        }
-        prefix.pop();
+            ColumnKind::Nested(object_shape(&cells, options)?)
+        };
+        columns.push(Column { name: &field.key, kind });
     }
+    Some(columns)
 }
 
-fn value_at_path<'a>(value: &'a Value, path: &[String]) -> Option<&'a Value> {
-    let mut cursor = value;
-    for segment in path {
-        let Value::Object(document) = cursor else {
-            return None;
-        };
-        cursor = document.get(segment)?;
+fn matrix_column_shape(rows: &[&Value]) -> Option<usize> {
+    let width = rows.first()?.as_array()?.len();
+    if width == 0 {
+        return None;
     }
-    Some(cursor)
+    for row in rows {
+        let values = row.as_array()?.as_slice();
+        if values.len() != width || !values.iter().all(Value::is_primitive) {
+            return None;
+        }
+    }
+    Some(width)
 }
 
 fn primitive_text(value: &Value, delimiter: char) -> String {
@@ -233,9 +80,6 @@ fn primitive_text(value: &Value, delimiter: char) -> String {
         Value::Array(_) | Value::Object(_) => unreachable!("not a primitive"),
     }
 }
-
-
-
 
 fn canonical_key(value: &str) -> String {
     if is_bare_key(value) {
@@ -268,19 +112,17 @@ fn canonical_string(value: &str, delimiter: char) -> String {
 /// trims via [`str::trim`], which also trims Unicode whitespace; the document
 /// encoder uses the stricter ASCII-only rule in [`canonical_needs_quotes`].
 fn needs_quotes(value: &str, delimiter: char) -> bool {
-    value.is_empty()
-        || value.trim() != value
-        || matches!(value, "true" | "false" | "null")
-        || is_numeric_like(value)
-        || value.contains([':', '"', '\\', '[', ']', '{', '}'])
-        || value.chars().any(|character| (character as u32) < 0x20)
-        || value.contains(delimiter)
-        || value.starts_with('-')
-        || value.starts_with('#')
+    value.trim() != value || canonical_needs_quotes(value, delimiter)
 }
 
 fn quote_string(value: &str) -> String {
-    let mut output = String::from("\"");
+    let mut output = String::with_capacity(value.len() + 2);
+    quote_into(&mut output, value);
+    output
+}
+
+fn quote_into(output: &mut String, value: &str) {
+    output.push('"');
     for character in value.chars() {
         match character {
             '"' => output.push_str("\\\""),
@@ -295,7 +137,6 @@ fn quote_string(value: &str) -> String {
         }
     }
     output.push('"');
-    output
 }
 
 // ---------------------------------------------------------------------------

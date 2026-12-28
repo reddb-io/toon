@@ -1,5 +1,6 @@
 import { decode, encode } from '@reddb-io/toon';
 import { TOONRPC_VERSION, isId, snapshotRequestObject, snapshotResponse, } from './protocol.js';
+import { asTransportError as asError, strictUtf8Decoder, utf8Encoder } from './internal.js';
 import { RpcError } from './rpc-error.js';
 import { DEFAULT_LIMITS } from './limits.js';
 export class ClientClosedError extends Error {
@@ -113,10 +114,10 @@ export class Client {
             await operation.race(this.ensureOpen());
             this.assertOpen();
             if (this.transport.kind === 'duplex') {
-                await operation.race(this.transport.send(document, operationOptions(operation.signal)));
+                await operation.race(this.transport.send(document, { signal: operation.signal }));
             }
             else {
-                const response = await operation.race(this.transport.request(document, operationOptions(operation.signal)));
+                const response = await operation.race(this.transport.request(document, { signal: operation.signal }));
                 if (response && response.length > 0)
                     this.processDocument(response, {});
             }
@@ -128,9 +129,7 @@ export class Client {
     close() {
         if (this.closePromise)
             return this.closePromise;
-        if (this.state !== 'closed' && this.state !== 'failed') {
-            this.terminate('closed', new ClientClosedError());
-        }
+        this.terminate('closed', new ClientClosedError());
         this.closePromise = (async () => {
             const [transportResult, receiveResult] = await Promise.allSettled([
                 this.closeTransport(),
@@ -151,10 +150,10 @@ export class Client {
                 return;
             this.assertOpen();
             if (this.transport.kind === 'duplex') {
-                await this.transport.send(document, operationOptions(pending.controller.signal));
+                await this.transport.send(document, { signal: pending.controller.signal });
                 return;
             }
-            const response = await this.transport.request(document, operationOptions(pending.controller.signal));
+            const response = await this.transport.request(document, { signal: pending.controller.signal });
             if (!this.pending.has(id))
                 return;
             if (!response || response.length === 0) {
@@ -173,9 +172,8 @@ export class Client {
     ensureOpen() {
         if (this.state === 'open')
             return Promise.resolve();
-        if (this.state === 'closed' || this.state === 'failed') {
-            return Promise.reject(this.terminalError ?? new ClientClosedError());
-        }
+        if (this.terminalError)
+            return Promise.reject(this.terminalError);
         if (this.startPromise)
             return this.startPromise;
         this.state = 'opening';
@@ -195,8 +193,7 @@ export class Client {
             }
             catch (error) {
                 const failure = asError(error);
-                if (this.state !== 'closed' && this.state !== 'failed')
-                    this.terminate('failed', failure);
+                this.terminate('failed', failure);
                 throw failure;
             }
         })();
@@ -211,19 +208,16 @@ export class Client {
                     return;
                 this.processDocument(document);
             }
-            if (this.state === 'open') {
-                this.terminate('closed', new ClientClosedError('TOON-RPC transport closed'));
-            }
+            this.terminate('closed', new ClientClosedError('TOON-RPC transport closed'));
         }
         catch (error) {
-            if (this.state === 'open')
-                this.terminate('failed', asError(error));
+            this.terminate('failed', asError(error));
         }
     }
     processDocument(document, scope) {
         let value;
         try {
-            const text = new TextDecoder('utf-8', { fatal: true }).decode(document);
+            const text = strictUtf8Decoder.decode(document);
             value = decode(text);
         }
         catch (error) {
@@ -232,17 +226,14 @@ export class Client {
         }
         if (!Array.isArray(value)) {
             const response = snapshotResponse(value);
-            if (!response) {
+            if (response)
+                this.settleResponse(response, undefined, scope);
+            else
                 this.diagnostic({ reason: 'invalid-response' });
-                return;
-            }
-            this.settleResponse(response, undefined, scope);
             return;
         }
-        if (value.length === 0) {
-            this.diagnostic({ reason: 'invalid-response' });
-            return;
-        }
+        if (!value.length)
+            return this.diagnostic({ reason: 'invalid-response' });
         const settledIds = new Set();
         value.forEach((entry, index) => {
             const response = snapshotResponse(entry);
@@ -258,11 +249,8 @@ export class Client {
         });
     }
     settleResponse(response, index, scope) {
-        if (scope && (!hasOwn(scope, 'id') || response.id !== scope.id)) {
-            this.diagnostic({ reason: 'unknown-id', id: response.id, ...(index === undefined ? {} : { index }) });
-            return false;
-        }
-        const pending = this.takePending(response.id);
+        const inScope = !scope || (hasOwn(scope, 'id') && response.id === scope.id);
+        const pending = inScope ? this.takePending(response.id) : undefined;
         if (!pending) {
             this.diagnostic({ reason: 'unknown-id', id: response.id, ...(index === undefined ? {} : { index }) });
             return false;
@@ -302,7 +290,7 @@ export class Client {
             this.rejectPending(id, error);
     }
     terminate(status, error) {
-        if (this.state === 'closed' || this.state === 'failed')
+        if (this.terminalError)
             return;
         this.state = status;
         this.terminalError = error;
@@ -345,7 +333,7 @@ function encodeRequest(method, params, id) {
     const request = snapshotRequestObject(source);
     if (!request)
         throw new TypeError('Invalid TOON-RPC request');
-    return new TextEncoder().encode(encode(request));
+    return utf8Encoder.encode(encode(request));
 }
 function validateTimeout(timeoutMs) {
     if (timeoutMs === undefined)
@@ -354,12 +342,6 @@ function validateTimeout(timeoutMs) {
         throw new RangeError('TOON-RPC timeout must be between 0 and 2147483647ms');
     }
     return timeoutMs;
-}
-function operationOptions(signal) {
-    return signal ? { signal } : undefined;
-}
-function asError(error) {
-    return error instanceof Error ? error : new Error(String(error));
 }
 class OperationScope {
     callerSignal;

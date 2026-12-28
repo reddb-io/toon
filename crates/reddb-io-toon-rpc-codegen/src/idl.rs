@@ -53,6 +53,16 @@ pub struct Method {
     pub result: Type,
 }
 
+impl Method {
+    pub(crate) fn join_params(&self, render: impl Fn(&Field) -> String) -> String {
+        self.params
+            .iter()
+            .map(render)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Type {
     Bool,
@@ -83,70 +93,36 @@ fn invalid(message: impl Into<String>) -> IdlError {
 
 /// Words that cannot name a type, method, parameter or field in either
 /// generated language.
-const RESERVED: &[&str] = &[
-    "as",
-    "async",
-    "await",
-    "break",
-    "case",
-    "catch",
-    "class",
-    "const",
-    "continue",
-    "crate",
-    "debugger",
-    "default",
-    "delete",
-    "do",
-    "dyn",
-    "else",
-    "enum",
-    "export",
-    "extends",
-    "extern",
-    "false",
-    "finally",
-    "fn",
-    "for",
-    "function",
-    "if",
-    "impl",
-    "import",
-    "in",
-    "instanceof",
-    "let",
-    "loop",
-    "match",
-    "mod",
-    "move",
-    "mut",
-    "new",
-    "null",
-    "pub",
-    "ref",
-    "return",
-    "self",
-    "Self",
-    "static",
-    "struct",
-    "super",
-    "switch",
-    "this",
-    "throw",
-    "trait",
-    "true",
-    "try",
-    "type",
-    "typeof",
-    "unsafe",
-    "use",
-    "var",
-    "void",
-    "where",
-    "while",
-    "with",
-    "yield",
-];
+fn reserved(name: &str) -> bool {
+    match name.as_bytes().first() {
+        Some(b'S') => name == "Self",
+        Some(b'a') => matches!(name, "as" | "async" | "await"),
+        Some(b'b') => name == "break",
+        Some(b'c') => matches!(
+            name,
+            "case" | "catch" | "class" | "const" | "continue" | "crate"
+        ),
+        Some(b'd') => matches!(name, "debugger" | "default" | "delete" | "do" | "dyn"),
+        Some(b'e') => matches!(name, "else" | "enum" | "export" | "extends" | "extern"),
+        Some(b'f') => matches!(name, "false" | "finally" | "fn" | "for" | "function"),
+        Some(b'i') => matches!(name, "if" | "impl" | "import" | "in" | "instanceof"),
+        Some(b'l') => matches!(name, "let" | "loop"),
+        Some(b'm') => matches!(name, "match" | "mod" | "move" | "mut"),
+        Some(b'n') => matches!(name, "new" | "null"),
+        Some(b'p') => name == "pub",
+        Some(b'r') => matches!(name, "ref" | "return"),
+        Some(b's') => matches!(name, "self" | "static" | "struct" | "super" | "switch"),
+        Some(b't') => matches!(
+            name,
+            "this" | "throw" | "trait" | "true" | "try" | "type" | "typeof"
+        ),
+        Some(b'u') => matches!(name, "unsafe" | "use"),
+        Some(b'v') => matches!(name, "var" | "void"),
+        Some(b'w') => matches!(name, "where" | "while" | "with"),
+        Some(b'y') => name == "yield",
+        _ => false,
+    }
+}
 
 fn identifier(name: &str, what: &str) -> Result<String, IdlError> {
     let mut chars = name.chars();
@@ -154,7 +130,7 @@ fn identifier(name: &str, what: &str) -> Result<String, IdlError> {
         .next()
         .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if !valid || RESERVED.contains(&name) {
+    if !valid || reserved(name) {
         return Err(invalid(format!(
             "{what} `{name}` is not a usable identifier"
         )));
@@ -228,25 +204,16 @@ pub fn parse(idl: &str) -> Result<Service, IdlError> {
             .and_then(Value::as_str)
             .ok_or_else(|| invalid("each method needs a `name`"))?;
         let method_name = identifier(method_name, "method")?;
+        let owner = format!("method `{method_name}`");
         let params = match method.get("params") {
-            None => Vec::new(),
-            Some(Value::Object(params)) => {
-                parse_fields(params, &format!("method `{method_name}`"))?
-            }
-            Some(_) => {
-                return Err(invalid(format!(
-                    "method `{method_name}` params must map names to types"
-                )))
-            }
+            None => vec![],
+            Some(Value::Object(params)) => parse_fields(params, &owner)?,
+            Some(_) => return Err(invalid(format!("{owner} params must map names to types"))),
         };
         let result = match method.get("result") {
             None => Type::Null,
             Some(Value::String(result)) => parse_type(result, true)?,
-            Some(_) => {
-                return Err(invalid(format!(
-                    "method `{method_name}` result must be a type"
-                )))
-            }
+            Some(_) => return Err(invalid(format!("{owner} result must be a type"))),
         };
         methods.push(Method {
             name: method_name,
@@ -305,7 +272,8 @@ fn parse_type(text: &str, result: bool) -> Result<Type, IdlError> {
 
 /// Every named type is declared, and no name is used twice.
 fn check_names(service: &Service) -> Result<(), IdlError> {
-    let declared = |name: &str| service.types.iter().any(|ty| ty.name == name);
+    let declared: std::collections::BTreeSet<_> =
+        service.types.iter().map(|ty| ty.name.as_str()).collect();
     fn named(ty: &Type) -> Option<&str> {
         match ty {
             Type::Named(name) => Some(name),
@@ -325,7 +293,7 @@ fn check_names(service: &Service) -> Result<(), IdlError> {
                 .chain(std::iter::once(&method.result))
         }));
     for ty in fields {
-        if let Some(name) = named(ty).filter(|name| !declared(name)) {
+        if let Some(name) = named(ty).filter(|name| !declared.contains(name)) {
             return Err(invalid(format!(
                 "type `{name}` is not declared under `types`"
             )));

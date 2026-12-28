@@ -125,7 +125,7 @@ impl Walker {
             | Expr::Literal(_)
             | Expr::Variable(_) => {}
             Expr::Field(base, _) | Expr::Iter(base) | Expr::Optional(base) => self.visit(base),
-            Expr::Foreach {
+            Expr::Fold {
                 generator,
                 initial,
                 update,
@@ -135,7 +135,7 @@ impl Walker {
                 self.visit(generator);
                 self.visit(initial);
                 self.visit(update);
-                self.visit(extract);
+                self.visit_option(extract.as_deref());
             }
             Expr::Index(base, index) => {
                 self.visit(base);
@@ -145,16 +145,6 @@ impl Walker {
                 for (_, value) in entries {
                     self.visit(value);
                 }
-            }
-            Expr::Reduce {
-                generator,
-                initial,
-                update,
-                ..
-            } => {
-                self.visit(generator);
-                self.visit(initial);
-                self.visit(update);
             }
             Expr::Slice(base, start, end) => {
                 self.visit(base);

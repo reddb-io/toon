@@ -102,37 +102,14 @@ impl TruncationReport {
     }
 
     pub fn to_json_value(&self) -> serde_json::Value {
-        let mut map = serde_json::Map::new();
-        map.insert(
-            "complete".to_owned(),
-            serde_json::Value::Bool(self.complete),
-        );
-        map.insert(
-            "kind".to_owned(),
-            serde_json::Value::String(self.kind.as_str().to_owned()),
-        );
-        map.insert(
-            "line".to_owned(),
-            self.line
-                .map_or(serde_json::Value::Null, |value| value.into()),
-        );
-        map.insert(
-            "declared".to_owned(),
-            self.declared
-                .map_or(serde_json::Value::Null, |value| value.into()),
-        );
-        map.insert(
-            "actual".to_owned(),
-            self.actual
-                .map_or(serde_json::Value::Null, |value| value.into()),
-        );
-        map.insert(
-            "message".to_owned(),
-            self.message
-                .as_ref()
-                .map_or(serde_json::Value::Null, |value| value.clone().into()),
-        );
-        serde_json::Value::Object(map)
+        serde_json::json!({
+            "complete": self.complete,
+            "kind": self.kind.as_str(),
+            "line": self.line,
+            "declared": self.declared,
+            "actual": self.actual,
+            "message": self.message,
+        })
     }
 }
 
@@ -293,10 +270,7 @@ pub struct ToonlEncoder {
     header_fields: String,
     output: String,
     row_count: usize,
-    rows_since_continuation: usize,
-    bytes_since_continuation: usize,
-    continuation_every_rows: Option<usize>,
-    continuation_every_bytes: Option<usize>,
+    cadence: ToonlCadence,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -314,18 +288,6 @@ struct ToonlHeaderLine {
     header_fields: String,
     continuation: bool,
     tag: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct TaggedToonlLane {
-    segments: Vec<ToonlSegment>,
-    current: Option<ToonlSegment>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ToonlLaneOrder {
-    Anonymous,
-    Tagged(String),
 }
 
 #[derive(Debug)]
@@ -360,10 +322,7 @@ pub struct ToonlWriter<W> {
     fields_by_shape: BTreeMap<Vec<String>, Vec<String>>,
     tagged_lanes: HashMap<String, TaggedToonlWriterLane>,
     row_count: usize,
-    rows_since_continuation: usize,
-    bytes_since_continuation: usize,
-    continuation_every_rows: Option<usize>,
-    continuation_every_bytes: Option<usize>,
+    cadence: ToonlCadence,
     finished: bool,
 }
 
@@ -388,13 +347,7 @@ impl Document {
     pub fn parse_with_options(input: &str, options: &DecodeOptions) -> Result<Self, ParseError> {
         match decode_with_options(input, options)? {
             Value::Object(document) => Ok(document),
-            _ => Err(ParseError::from(ParseErrorData {
-                line: 1,
-                message: "expected `key: value`",
-                limit: None,
-                column: None,
-                counts: None,
-            })),
+            _ => Err(stream_error(1, "expected `key: value`")),
         }
     }
 
@@ -792,64 +745,41 @@ impl ToonlCursor {
     }
 
     pub fn to_json_string(&self) -> String {
-        let mut object = serde_json::Map::new();
-        object.insert("byteOffset".to_owned(), serde_json::json!(self.byte_offset));
-        object.insert(
-            "activeHeaderLine".to_owned(),
-            serde_json::json!(self.active_header_line),
-        );
-        object.insert(
-            "rowsSinceHeader".to_owned(),
-            serde_json::json!(self.rows_since_header),
-        );
+        let mut cursor = serde_json::json!({
+            "byteOffset": self.byte_offset,
+            "activeHeaderLine": self.active_header_line,
+            "rowsSinceHeader": self.rows_since_header,
+        });
         if let Some(anchor) = &self.anchor {
-            object.insert(
-                "anchor".to_owned(),
-                serde_json::json!({
-                    "byteOffset": anchor.byte_offset,
-                    "bytes": anchor.bytes,
-                }),
-            );
+            cursor["anchor"] = serde_json::json!({
+                "byteOffset": anchor.byte_offset,
+                "bytes": anchor.bytes,
+            });
         }
-        serde_json::Value::Object(object).to_string()
+        cursor.to_string()
     }
 
     pub fn from_json_str(input: &str) -> Result<Self, ToonlError> {
         let value: serde_json::Value = serde_json::from_str(input)
             .map_err(|error| toonl_error(0, format!("invalid cursor JSON: {error}")))?;
-        let object = value
-            .as_object()
-            .ok_or_else(|| toonl_error(0, "invalid cursor JSON"))?;
-        let byte_offset = object
-            .get("byteOffset")
-            .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| toonl_error(0, "invalid cursor byteOffset"))?;
-        let active_header_line = object
-            .get("activeHeaderLine")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| toonl_error(0, "invalid cursor activeHeaderLine"))?
+        let invalid = |field| toonl_error(0, format!("invalid cursor {field}"));
+        if !value.is_object() {
+            return Err(invalid("JSON"));
+        }
+        let byte_offset = value["byteOffset"].as_u64().ok_or_else(|| invalid("byteOffset"))?;
+        let active_header_line = value["activeHeaderLine"]
+            .as_str()
+            .ok_or_else(|| invalid("activeHeaderLine"))?
             .to_owned();
-        let rows_since_header = object
-            .get("rowsSinceHeader")
-            .and_then(serde_json::Value::as_u64)
+        let rows_since_header = value["rowsSinceHeader"]
+            .as_u64()
             .and_then(|value| usize::try_from(value).ok())
-            .ok_or_else(|| toonl_error(0, "invalid cursor rowsSinceHeader"))?;
-        let anchor = object
-            .get("anchor")
-            .map(|value| {
-                let object = value
-                    .as_object()
-                    .ok_or_else(|| toonl_error(0, "invalid cursor anchor"))?;
+            .ok_or_else(|| invalid("rowsSinceHeader"))?;
+        let anchor = value.get("anchor")
+            .map(|anchor| {
                 Ok(ToonlCursorAnchor {
-                    byte_offset: object
-                        .get("byteOffset")
-                        .and_then(serde_json::Value::as_u64)
-                        .ok_or_else(|| toonl_error(0, "invalid cursor anchor"))?,
-                    bytes: object
-                        .get("bytes")
-                        .and_then(serde_json::Value::as_str)
-                        .ok_or_else(|| toonl_error(0, "invalid cursor anchor"))?
-                        .to_owned(),
+                    byte_offset: anchor["byteOffset"].as_u64().ok_or_else(|| invalid("anchor"))?,
+                    bytes: anchor["bytes"].as_str().ok_or_else(|| invalid("anchor"))?.to_owned(),
                 })
             })
             .transpose()?;
@@ -888,13 +818,11 @@ impl std::error::Error for ToonlResumeError {}
 
 impl ToonlStream {
     pub fn parse(input: &str) -> Result<Self, ToonlError> {
-        let mut anonymous_segments = Vec::new();
-        let mut current: Option<ToonlSegment> = None;
-        let mut tagged_lanes: HashMap<String, TaggedToonlLane> = HashMap::new();
-        let mut lane_order: Vec<ToonlLaneOrder> = Vec::new();
-        let mut anonymous_declared = false;
+        let mut lanes: Vec<Vec<ToonlSegment>> = Vec::new();
+        let mut tagged = HashMap::<String, usize>::new();
+        let mut anonymous = None;
+        let mut current: Option<usize> = None;
         let mut interleaved_segments = Vec::new();
-        let mut saw_tagged_syntax = false;
 
         for (offset, raw_line) in input.lines().enumerate() {
             let line_number = offset + 1;
@@ -906,59 +834,41 @@ impl ToonlStream {
                 return Err(toonl_error(line_number, "reserved line prefix"));
             }
             if let Some(expected) = toonl_trailer_count(line, line_number)? {
-                let segment = current
-                    .take()
+                let lane = current.take()
                     .ok_or_else(|| toonl_error(line_number, "trailer without header"))?;
+                let segment = lanes[lane].last().expect("active lane has a segment");
                 if segment.rows.len() != expected {
                     return Err(toonl_error(line_number, "trailer count mismatch"));
                 }
-                anonymous_segments.push(segment);
                 continue;
             }
             if let Some(header) = parse_toonl_header(line, line_number)? {
                 if header.continuation {
-                    ensure_continuation_matches(current.as_ref(), &header, line_number)?;
+                    let active = current.and_then(|lane| lanes[lane].last())
+                        .map(|s| (s.delimiter, s.header_fields.as_str()));
+                    ensure_continuation_matches(active, &header, line_number)?;
                     continue;
                 }
-                if let Some(tag) = header.tag {
-                    saw_tagged_syntax = true;
-                    let lane = if tagged_lanes.contains_key(&tag) {
-                        tagged_lanes.get_mut(&tag).expect("lane exists")
+                let lane = if let Some(tag) = &header.tag {
+                    if let Some(&lane) = tagged.get(tag) {
+                        lane
                     } else {
-                        if tagged_lanes.len() >= TOONL_TAGGED_LANE_LIMIT {
+                        if tagged.len() >= TOONL_TAGGED_LANE_LIMIT {
                             return Err(toonl_error(line_number, "too many tagged lanes"));
                         }
-                        lane_order.push(ToonlLaneOrder::Tagged(tag.clone()));
-                        tagged_lanes.insert(
-                            tag.clone(),
-                            TaggedToonlLane {
-                                segments: Vec::new(),
-                                current: None,
-                            },
-                        );
-                        tagged_lanes.get_mut(&tag).expect("inserted lane exists")
-                    };
-                    if let Some(segment) = lane.current.take() {
-                        lane.segments.push(segment);
+                        tagged.insert(tag.clone(), lanes.len());
+                        lanes.len()
                     }
-                    lane.current = Some(ToonlSegment {
-                        lane: Some(tag),
-                        delimiter: header.delimiter,
-                        fields: header.fields,
-                        header_fields: header.header_fields,
-                        rows: Vec::new(),
-                    });
-                    continue;
+                } else {
+                    let lane = *anonymous.get_or_insert(lanes.len());
+                    current = Some(lane);
+                    lane
+                };
+                if lane == lanes.len() {
+                    lanes.push(Vec::new());
                 }
-                if let Some(segment) = current.take() {
-                    anonymous_segments.push(segment);
-                }
-                if !anonymous_declared {
-                    lane_order.push(ToonlLaneOrder::Anonymous);
-                    anonymous_declared = true;
-                }
-                current = Some(ToonlSegment {
-                    lane: None,
+                lanes[lane].push(ToonlSegment {
+                    lane: header.tag,
                     delimiter: header.delimiter,
                     fields: header.fields,
                     header_fields: header.header_fields,
@@ -966,64 +876,23 @@ impl ToonlStream {
                 });
                 continue;
             }
-            if let Some((tag, row_text)) = toonl_tagged_row_prefix(line, line_number)? {
-                if let Some(lane) = tagged_lanes.get_mut(tag) {
-                    saw_tagged_syntax = true;
-                    let segment = lane
-                        .current
-                        .as_mut()
-                        .expect("declared tagged lane has a current segment");
-                    let row = parse_toonl_row(
-                        row_text,
-                        segment.delimiter,
-                        segment.fields.len(),
-                        line_number,
-                    )?;
-                    segment.rows.push(row.clone());
-                    append_interleaved_toonl_row(&mut interleaved_segments, segment, row);
-                    continue;
-                }
-                if current.is_none() {
-                    return Err(toonl_error(line_number, "unknown tag"));
-                }
-            }
-
-            let segment = current
-                .as_mut()
-                .ok_or_else(|| toonl_error(line_number, "row before header"))?;
-            let row = parse_toonl_row(line, segment.delimiter, segment.fields.len(), line_number)?;
+            let (lane, row_text) = match toonl_tagged_row_prefix(line, line_number)? {
+                Some((tag, row)) => match tagged.get(tag) {
+                    Some(&lane) => (lane, row),
+                    None => (current.ok_or_else(|| toonl_error(line_number, "unknown tag"))?, line),
+                },
+                None => (current.ok_or_else(|| toonl_error(line_number, "row before header"))?, line),
+            };
+            let segment = lanes[lane].last_mut().expect("active lane has a segment");
+            let row = parse_toonl_row(row_text, segment.delimiter, segment.fields.len(), line_number)?;
             segment.rows.push(row.clone());
             append_interleaved_toonl_row(&mut interleaved_segments, segment, row);
         }
 
-        if let Some(segment) = current {
-            anonymous_segments.push(segment);
+        let segments: Vec<_> = lanes.into_iter().flatten().collect();
+        if tagged.is_empty() && interleaved_segments.len() != segments.len() {
+            interleaved_segments = segments.clone();
         }
-
-        if !saw_tagged_syntax {
-            let interleaved_segments = anonymous_segments.clone();
-            return Ok(Self {
-                segments: anonymous_segments,
-                interleaved_segments,
-            });
-        }
-
-        let mut segments = Vec::new();
-        for lane_key in lane_order {
-            match lane_key {
-                ToonlLaneOrder::Anonymous => segments.extend(anonymous_segments.clone()),
-                ToonlLaneOrder::Tagged(tag) => {
-                    let mut lane = tagged_lanes
-                        .remove(&tag)
-                        .expect("lane order only contains declared lanes");
-                    segments.append(&mut lane.segments);
-                    if let Some(segment) = lane.current {
-                        segments.push(segment);
-                    }
-                }
-            }
-        }
-
         Ok(Self {
             segments,
             interleaved_segments,
@@ -1044,19 +913,16 @@ impl ToonlStream {
         Ok(values)
     }
 
+    fn closed_documents(&self, interleaved: bool) -> impl Iterator<Item = String> + '_ {
+        let segments = if interleaved { &self.interleaved_segments } else { &self.segments };
+        segments.iter().map(ToonlSegment::to_closed_toon_document)
+    }
+
     pub fn close_transform_documents(&self) -> Result<Vec<String>, ToonlError> {
-        Ok(self
-            .segments
-            .iter()
-            .map(ToonlSegment::to_closed_toon_document)
-            .collect())
+        Ok(self.closed_documents(false).collect())
     }
 
     pub fn close_transform_interleaved_documents(&self) -> Result<Vec<String>, ToonlError> {
-        Ok(self
-            .interleaved_segments
-            .iter()
-            .map(ToonlSegment::to_closed_toon_document)
-            .collect())
+        Ok(self.closed_documents(true).collect())
     }
 }

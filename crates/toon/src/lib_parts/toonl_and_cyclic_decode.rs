@@ -39,23 +39,14 @@ impl ToonlSegment {
     }
 
     fn to_closed_toon_document(&self) -> String {
-        let mut output = String::new();
-        output.push('[');
-        output.push_str(&self.rows.len().to_string());
-        if self.delimiter != DOCUMENT_DELIMITER {
-            output.push(self.delimiter);
-        }
-        output.push_str("]{");
-        let fields = self
-            .fields
-            .iter()
-            .map(|field| canonical_key(field))
-            .collect::<Vec<_>>();
-        output.push_str(&fields.join(&self.delimiter.to_string()));
-        output.push_str("}:\n");
+        let count = self.rows.len();
+        let prefix = delimiter_prefix_text(self.delimiter);
+        let fields = toonl_header_fields(self.delimiter, &self.fields);
+        let mut output = format!("[{count}{prefix}]{{{fields}}}:\n");
+        let separator = self.delimiter.to_string();
         for row in &self.rows {
             output.push_str("  ");
-            output.push_str(&row.join(&self.delimiter.to_string()));
+            output.push_str(&row.join(&separator));
             output.push('\n');
         }
         output
@@ -67,8 +58,7 @@ impl ToonlEncoder {
         validate_toonl_delimiter(delimiter)?;
         let fields = normalize_toonl_header_fields(fields)?;
         let header_fields = toonl_header_fields(delimiter, &fields);
-        let mut output = String::new();
-        output.push_str(&toonl_header_text(delimiter, &header_fields, false));
+        let output = toonl_header_text(delimiter, &header_fields, false);
 
         Ok(Self {
             delimiter,
@@ -76,10 +66,7 @@ impl ToonlEncoder {
             header_fields,
             output,
             row_count: 0,
-            rows_since_continuation: 0,
-            bytes_since_continuation: 0,
-            continuation_every_rows: None,
-            continuation_every_bytes: None,
+            cadence: ToonlCadence::default(),
         })
     }
 
@@ -89,13 +76,13 @@ impl ToonlEncoder {
 
     pub fn set_continuation_every_rows(&mut self, rows: Option<usize>) -> Result<(), ToonlError> {
         validate_continuation_cadence(rows)?;
-        self.continuation_every_rows = rows;
+        self.cadence.every_rows = rows;
         Ok(())
     }
 
     pub fn set_continuation_every_bytes(&mut self, bytes: Option<usize>) -> Result<(), ToonlError> {
         validate_continuation_cadence(bytes)?;
-        self.continuation_every_bytes = bytes;
+        self.cadence.every_bytes = bytes;
         Ok(())
     }
 
@@ -103,20 +90,23 @@ impl ToonlEncoder {
         if cells.len() != self.fields.len() {
             return Err(toonl_error(0, "row arity mismatch"));
         }
-        let cells = cells
-            .iter()
-            .map(|cell| {
-                let cell = cell.as_ref();
-                parse_toonl_scalar(cell, 0).map_err(ToonlError::from_parse_error)?;
-                Ok(cell.to_owned())
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        self.write_continuation_if_due();
-        let row = format!("{}\n", cells.join(&self.delimiter.to_string()));
+        let mut row = String::new();
+        for (index, cell) in cells.iter().enumerate() {
+            let cell = cell.as_ref();
+            parse_toonl_scalar(cell, 0).map_err(ToonlError::from_parse_error)?;
+            if index != 0 {
+                row.push(self.delimiter);
+            }
+            row.push_str(cell);
+        }
+        row.push('\n');
+        if self.cadence.due() {
+            self.output.push_str(&toonl_header_text(self.delimiter, &self.header_fields, true));
+            self.cadence.reset();
+        }
         self.output.push_str(&row);
         self.row_count += 1;
-        self.rows_since_continuation += 1;
-        self.bytes_since_continuation += row.len();
+        self.cadence.advance(row.len());
         Ok(())
     }
 
@@ -142,24 +132,6 @@ impl ToonlEncoder {
         self.output.push_str(&self.row_count.to_string());
         self.output.push_str("]\n");
         self.output
-    }
-
-    fn write_continuation_if_due(&mut self) {
-        if !continuation_due(
-            self.continuation_every_rows,
-            self.rows_since_continuation,
-            self.continuation_every_bytes,
-            self.bytes_since_continuation,
-        ) {
-            return;
-        }
-        self.output.push_str(&toonl_header_text(
-            self.delimiter,
-            &self.header_fields,
-            true,
-        ));
-        self.rows_since_continuation = 0;
-        self.bytes_since_continuation = 0;
     }
 }
 
@@ -209,23 +181,20 @@ impl<W: Write> ToonlWriter<W> {
             fields_by_shape: BTreeMap::new(),
             tagged_lanes: HashMap::new(),
             row_count: 0,
-            rows_since_continuation: 0,
-            bytes_since_continuation: 0,
-            continuation_every_rows: None,
-            continuation_every_bytes: None,
+            cadence: ToonlCadence::default(),
             finished: false,
         }
     }
 
     pub fn set_continuation_every_rows(&mut self, rows: Option<usize>) -> Result<(), ToonlError> {
         validate_continuation_cadence(rows)?;
-        self.continuation_every_rows = rows;
+        self.cadence.every_rows = rows;
         Ok(())
     }
 
     pub fn set_continuation_every_bytes(&mut self, bytes: Option<usize>) -> Result<(), ToonlError> {
         validate_continuation_cadence(bytes)?;
-        self.continuation_every_bytes = bytes;
+        self.cadence.every_bytes = bytes;
         Ok(())
     }
 
@@ -242,15 +211,19 @@ impl<W: Write> ToonlWriter<W> {
             self.fields = Some(fields);
             self.unique_fields = unique_fields;
             self.row_count = 0;
-            self.rows_since_continuation = 0;
-            self.bytes_since_continuation = 0;
+            self.cadence.reset();
         }
 
-        self.write_continuation_if_due()?;
+        if self.cadence.due() {
+            let header = self.header_fields.as_ref().expect("header fields are set before rows");
+            self.writer
+                .write_all(toonl_header_text(self.delimiter, header, true).as_bytes())
+                .map_err(write_toonl_error)?;
+            self.cadence.reset();
+        }
         let bytes_written = self.write_value_row(record)?;
         self.row_count += 1;
-        self.rows_since_continuation += 1;
-        self.bytes_since_continuation += bytes_written;
+        self.cadence.advance(bytes_written);
         Ok(())
     }
 
@@ -356,27 +329,6 @@ impl<W: Write> ToonlWriter<W> {
         Ok(())
     }
 
-    fn write_continuation_if_due(&mut self) -> Result<(), ToonlError> {
-        if !continuation_due(
-            self.continuation_every_rows,
-            self.rows_since_continuation,
-            self.continuation_every_bytes,
-            self.bytes_since_continuation,
-        ) {
-            return Ok(());
-        }
-        let header_fields = self
-            .header_fields
-            .as_ref()
-            .expect("header fields are set before rows are written");
-        self.writer
-            .write_all(toonl_header_text(self.delimiter, header_fields, true).as_bytes())
-            .map_err(write_toonl_error)?;
-        self.rows_since_continuation = 0;
-        self.bytes_since_continuation = 0;
-        Ok(())
-    }
-
     fn write_value_row(&mut self, value: &Record) -> Result<usize, ToonlError> {
         let fields = self
             .fields
@@ -426,34 +378,26 @@ pub fn toonl_to_jsonl<R: BufRead, W: Write>(reader: R, mut writer: W) -> Result<
     writer.flush().map_err(write_toonl_error)
 }
 
-pub fn close_transform_stream<R: BufRead, W: Write>(
-    mut reader: R,
-    mut writer: W,
-) -> Result<(), ToonlError> {
-    let mut input = String::new();
-    reader
-        .read_to_string(&mut input)
-        .map_err(read_toonl_error)?;
-    for segment in ToonlStream::parse(&input)?.segments() {
-        writer
-            .write_all(segment.to_closed_toon_document().as_bytes())
-            .map_err(write_toonl_error)?;
-    }
-    writer.flush().map_err(write_toonl_error)
+pub fn close_transform_stream<R: BufRead, W: Write>(reader: R, writer: W) -> Result<(), ToonlError> {
+    write_closed_stream(reader, writer, false)
 }
 
 pub fn close_transform_stream_interleaved<R: BufRead, W: Write>(
+    reader: R,
+    writer: W,
+) -> Result<(), ToonlError> {
+    write_closed_stream(reader, writer, true)
+}
+
+fn write_closed_stream<R: BufRead, W: Write>(
     mut reader: R,
     mut writer: W,
+    interleaved: bool,
 ) -> Result<(), ToonlError> {
     let mut input = String::new();
-    reader
-        .read_to_string(&mut input)
-        .map_err(read_toonl_error)?;
-    for segment in ToonlStream::parse(&input)?.close_transform_interleaved_documents()? {
-        writer
-            .write_all(segment.as_bytes())
-            .map_err(write_toonl_error)?;
+    reader.read_to_string(&mut input).map_err(read_toonl_error)?;
+    for segment in ToonlStream::parse(&input)?.closed_documents(interleaved) {
+        writer.write_all(segment.as_bytes()).map_err(write_toonl_error)?;
     }
     writer.flush().map_err(write_toonl_error)
 }
@@ -560,34 +504,28 @@ impl<R: BufRead> ToonlRowReader<R> {
         }
         if let Some(header) = parse_toonl_header(line, self.line_number)? {
             if header.continuation {
-                ensure_open_continuation_matches(self.current.as_ref(), &header, self.line_number)?;
+                let active = self.current.as_ref().map(|s| (s.delimiter, s.header_fields.as_str()));
+                ensure_continuation_matches(active, &header, self.line_number)?;
                 return Ok(true);
             }
-            if let Some(tag) = header.tag {
-                if !self.tagged_lanes.contains_key(&tag)
-                    && self.tagged_lanes.len() >= TOONL_TAGGED_LANE_LIMIT
-                {
-                    return Err(toonl_error(self.line_number, "too many tagged lanes"));
-                }
-                self.tagged_lanes.insert(
-                    tag,
-                    OpenToonlSegment {
-                        delimiter: header.delimiter,
-                        fields: header.fields,
-                        header_fields: header.header_fields,
-                        row_count: 0,
-                    },
-                );
-                return Ok(true);
-            }
-            self.active_header_line = Some(raw.to_owned());
-            self.rows_since_header = 0;
-            self.current = Some(OpenToonlSegment {
+            let segment = OpenToonlSegment {
                 delimiter: header.delimiter,
                 fields: header.fields,
                 header_fields: header.header_fields,
                 row_count: 0,
-            });
+            };
+            if let Some(tag) = header.tag {
+                if self.tagged_lanes.len() >= TOONL_TAGGED_LANE_LIMIT
+                    && !self.tagged_lanes.contains_key(&tag)
+                {
+                    return Err(toonl_error(self.line_number, "too many tagged lanes"));
+                }
+                self.tagged_lanes.insert(tag, segment);
+            } else {
+                self.active_header_line = Some(raw.to_owned());
+                self.rows_since_header = 0;
+                self.current = Some(segment);
+            }
             return Ok(true);
         }
         Ok(false)
@@ -699,36 +637,32 @@ impl ToonlRowReader<std::io::Cursor<Vec<u8>>> {
 }
 
 impl Array {
+    fn as_slice(&self) -> &[Value] {
+        let Self::List(values) = self;
+        values
+    }
+
     pub fn len(&self) -> usize {
-        match self {
-            Self::List(values) => values.len(),
-        }
+        self.as_slice().len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.as_slice().is_empty()
     }
 
     pub fn get(&self, index: usize) -> Option<Value> {
-        match self {
-            Self::List(values) => values.get(index).cloned(),
-        }
+        self.as_slice().get(index).cloned()
     }
 
     pub fn slice(&self, start: Option<usize>, end: Option<usize>) -> Self {
         let len = self.len();
         let start = start.unwrap_or(0).min(len);
         let end = end.unwrap_or(len).min(len).max(start);
-
-        match self {
-            Self::List(values) => Self::List(values[start..end].to_vec()),
-        }
+        Self::List(self.as_slice()[start..end].to_vec())
     }
 
     pub fn values(&self) -> Vec<Value> {
-        (0..self.len())
-            .filter_map(|index| self.get(index))
-            .collect()
+        self.as_slice().to_vec()
     }
 
     pub fn to_canonical_toon(&self) -> String {
@@ -749,12 +683,7 @@ impl Array {
     }
 
     pub fn to_json_value(&self) -> serde_json::Value {
-        serde_json::Value::Array(
-            self.values()
-                .into_iter()
-                .map(|value| value.to_json_value())
-                .collect(),
-        )
+        serde_json::Value::Array(self.as_slice().iter().map(Value::to_json_value).collect())
     }
 }
 
@@ -1012,33 +941,15 @@ fn hex_value(byte: u8) -> Option<u8> {
 }
 
 fn cyclic_invalid(line: usize) -> ParseError {
-    ParseError::from(ParseErrorData {
-        line,
-        message: "invalid cyclic array wire",
-        limit: None,
-        column: None,
-        counts: None,
-    })
+    stream_error(line, "invalid cyclic array wire")
 }
 
 fn cyclic_len_error(line: usize) -> ParseError {
-    ParseError::from(ParseErrorData {
-        line,
-        message: "cyclic array length mismatch",
-        limit: None,
-        column: None,
-        counts: None,
-    })
+    stream_error(line, "cyclic array length mismatch")
 }
 
 fn cyclic_group_len_error(line: usize) -> ParseError {
-    ParseError::from(ParseErrorData {
-        line,
-        message: "cyclic array group length mismatch",
-        limit: None,
-        column: None,
-        counts: None,
-    })
+    stream_error(line, "cyclic array group length mismatch")
 }
 
 // ---------------------------------------------------------------------------

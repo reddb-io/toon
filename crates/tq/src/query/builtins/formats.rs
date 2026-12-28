@@ -1,3 +1,4 @@
+use base64::{alphabet, engine::general_purpose, DecodeError, Engine};
 use reddb_io_toon::Value;
 
 use super::super::ast::Expr;
@@ -7,21 +8,18 @@ use super::Builtin;
 pub(super) const BUILTINS: &[Builtin] = &[
     Builtin::new("@base64", 0, call_base64),
     Builtin::new("@base64d", 0, call_base64d),
-    Builtin::new("@csv", 0, call_csv),
+    Builtin::new("@csv", 0, |_, v, _| format_row(v, &Row::Csv)),
     Builtin::new("@html", 0, call_html),
     Builtin::new("@json", 0, call_json),
     Builtin::new("@sh", 0, call_sh),
     Builtin::new("@text", 0, call_text),
-    Builtin::new("@tsv", 0, call_tsv),
+    Builtin::new("@tsv", 0, |_, v, _| format_row(v, &Row::Tsv)),
     Builtin::new("@uri", 0, call_uri),
     Builtin::new("fromjson", 0, call_fromjson),
     Builtin::new("tojson", 0, call_json),
     Builtin::new("tonumber", 0, call_tonumber),
     Builtin::new("tostring", 0, call_text),
 ];
-
-/// The base64 alphabet, in the order its six-bit codes index it.
-const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// The two row formats differ in how they quote a cell and what joins the row,
 /// so one implementation covers both.
@@ -36,14 +34,6 @@ fn call_text(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
 
 fn call_json(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
     Ok(vec![Value::String(json(input))])
-}
-
-fn call_csv(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    format_row(input, &Row::Csv)
-}
-
-fn call_tsv(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    format_row(input, &Row::Tsv)
 }
 
 fn call_html(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
@@ -83,53 +73,24 @@ fn call_sh(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
 }
 
 fn call_base64(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    let bytes = text(input).into_bytes();
-    let mut encoded = String::new();
-    for chunk in bytes.chunks(3) {
-        let mut group = [0u8; 3];
-        group[..chunk.len()].copy_from_slice(chunk);
-        let code = (u32::from(group[0]) << 16) | (u32::from(group[1]) << 8) | u32::from(group[2]);
-        for position in 0..4 {
-            if position <= chunk.len() {
-                encoded.push(char::from(
-                    BASE64[(code >> (18 - 6 * position) & 0x3f) as usize],
-                ));
-            } else {
-                encoded.push('=');
-            }
-        }
-    }
-    Ok(vec![Value::String(encoded)])
+    Ok(vec![Value::String(
+        general_purpose::STANDARD.encode(text(input)),
+    )])
 }
 
-/// jq decodes up to the first `=`, rejects any character outside the alphabet,
-/// and rejects a final group holding a single character, which carries only six
-/// bits and so cannot complete a byte. Bytes that are not valid UTF-8 become
-/// replacement characters rather than an error.
 fn call_base64d(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
+    const DECODER: general_purpose::GeneralPurpose = general_purpose::GeneralPurpose::new(
+        &alphabet::STANDARD,
+        general_purpose::NO_PAD.with_decode_allow_trailing_bits(true),
+    );
     let encoded = text(input);
-    let mut decoded = Vec::new();
-    let mut code = 0u32;
-    let mut read = 0usize;
-
-    for byte in encoded.bytes().take_while(|byte| *byte != b'=') {
-        let Some(position) = BASE64.iter().position(|entry| *entry == byte) else {
-            return Err(string_error(&encoded, "is not valid base64 data"));
-        };
-        code = (code << 6) | position as u32;
-        read += 1;
-        if read == 4 {
-            decoded.extend_from_slice(&[(code >> 16) as u8, (code >> 8) as u8, code as u8]);
-            code = 0;
-            read = 0;
-        }
-    }
-    match read {
-        1 => return Err(string_error(&encoded, "trailing base64 byte found")),
-        2 => decoded.push((code >> 4) as u8),
-        3 => decoded.extend_from_slice(&[(code >> 10) as u8, (code >> 2) as u8]),
-        _ => {}
-    }
+    let data = encoded
+        .split_once('=')
+        .map_or(encoded.as_str(), |(data, _)| data);
+    let decoded = DECODER.decode(data).map_err(|error| match error {
+        DecodeError::InvalidLength(_) => string_error(&encoded, "trailing base64 byte found"),
+        _ => string_error(&encoded, "is not valid base64 data"),
+    })?;
     Ok(vec![Value::String(
         String::from_utf8_lossy(&decoded).into_owned(),
     )])

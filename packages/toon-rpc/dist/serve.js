@@ -27,21 +27,37 @@ import { resolveLimits } from './limits.js';
  */
 class DocumentLane {
     handler;
-    maxQueued;
+    limits;
     fail;
+    onTimeout;
     tail = Promise.resolve();
     queued = 0;
-    constructor(handler, maxQueued, fail) {
+    timer;
+    constructor(handler, limits, fail, onTimeout = fail) {
         this.handler = handler;
-        this.maxQueued = maxQueued;
+        this.limits = limits;
         this.fail = fail;
+        this.onTimeout = onTimeout;
+        this.touch();
+    }
+    touch() {
+        if (this.limits.idleTimeoutMs === undefined)
+            return;
+        if (this.timer)
+            this.timer.refresh();
+        else
+            this.timer = setTimeout(this.onTimeout, this.limits.idleTimeoutMs);
+    }
+    stopTimer() {
+        clearTimeout(this.timer);
+        this.timer = undefined;
     }
     /**
      * Queue `document`; `reply` sends its non-empty answer. False when the
      * queue is full, and the caller must close the connection.
      */
     accept(document, reply) {
-        if (this.queued >= this.maxQueued)
+        if (this.queued >= this.limits.maxQueuedDocuments)
             return false;
         this.queued += 1;
         this.tail = this.tail.then(async () => {
@@ -71,44 +87,30 @@ function delay(ms) {
 function serveFramedStream(handler, input, output, limits, destroy) {
     const decoder = new FrameDecoder({ maxFrameBytes: limits.maxFrameBytes });
     let closing = false;
-    let idleTimer;
-    const armIdle = () => {
-        if (idleTimer)
-            clearTimeout(idleTimer);
-        if (limits.idleTimeoutMs !== undefined)
-            idleTimer = setTimeout(destroy, limits.idleTimeoutMs);
-    };
-    const lane = new DocumentLane(handler, limits.maxQueuedDocuments, destroy);
+    const lane = new DocumentLane(handler, limits, destroy);
     const reply = (answer) => new Promise((resolve, reject) => {
         output.write(encodeFrame(answer), (error) => (error ? reject(error) : resolve()));
     });
-    armIdle();
     input.on('data', (chunk) => {
         if (closing)
             return;
-        armIdle();
+        lane.touch();
         const bytes = typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk;
-        let documents;
         try {
-            documents = decoder.push(bytes);
+            for (const document of decoder.push(bytes)) {
+                if (!lane.accept(document, reply))
+                    return destroy();
+            }
         }
         catch {
             destroy();
-            return;
-        }
-        for (const document of documents) {
-            if (!lane.accept(document, reply)) {
-                destroy();
-                return;
-            }
         }
     });
     let finished;
     // Ends the output once every received document is answered, and resolves
     // only after the answers are flushed, so a later destroy cannot cut them.
     const finish = () => (finished ??= (async () => {
-        if (idleTimer)
-            clearTimeout(idleTimer);
+        lane.stopTimer();
         await lane.idle();
         if (output.writableEnded)
             return;
@@ -116,10 +118,7 @@ function serveFramedStream(handler, input, output, limits, destroy) {
     })());
     input.on('end', () => void finish());
     input.on('error', destroy);
-    input.on('close', () => {
-        if (idleTimer)
-            clearTimeout(idleTimer);
-    });
+    input.on('close', () => lane.stopTimer());
     return async () => {
         closing = true;
         input.pause();
@@ -194,30 +193,27 @@ function readBody(request, response, maxBodyBytes) {
         const chunks = [];
         let total = 0;
         let refused = false;
+        const refuse = (status) => {
+            if (refused)
+                return;
+            refused = true;
+            if (!response.headersSent)
+                response.writeHead(status).end();
+            resolve(undefined);
+        };
         request.on('data', (chunk) => {
             if (refused)
                 return;
             total += chunk.length;
-            if (total > maxBodyBytes) {
-                refused = true;
-                response.writeHead(413).end();
-                resolve(undefined);
-                return;
-            }
+            if (total > maxBodyBytes)
+                return refuse(413);
             chunks.push(chunk);
         });
         request.on('end', () => {
             if (!refused)
-                resolve(new Uint8Array(Buffer.concat(chunks)));
+                resolve(new Uint8Array(Buffer.concat(chunks, total)));
         });
-        request.on('error', () => {
-            if (!refused) {
-                refused = true;
-                if (!response.headersSent)
-                    response.writeHead(400).end();
-                resolve(undefined);
-            }
-        });
+        request.on('error', () => refuse(400));
     });
 }
 /**
@@ -338,20 +334,11 @@ export function createSseHandler(handler, options = {}) {
 export function attachWebSocket(handler, socket, options = {}) {
     const limits = resolveLimits(options.limits);
     let closing = false;
-    let idleTimer;
-    const armIdle = () => {
-        if (idleTimer)
-            clearTimeout(idleTimer);
-        if (limits.idleTimeoutMs !== undefined) {
-            idleTimer = setTimeout(() => socket.close(1001, 'idle timeout'), limits.idleTimeoutMs);
-        }
-    };
-    const lane = new DocumentLane(handler, limits.maxQueuedDocuments, () => socket.close(1011, 'server error'));
-    armIdle();
+    const lane = new DocumentLane(handler, limits, () => socket.close(1011, 'server error'), () => socket.close(1001, 'idle timeout'));
     socket.on('message', (data, isBinary) => {
         if (closing)
             return;
-        armIdle();
+        lane.touch();
         const document = toBytes(data);
         if (document.length > limits.maxFrameBytes) {
             socket.close(1009, 'message too big');
@@ -363,14 +350,12 @@ export function attachWebSocket(handler, socket, options = {}) {
     });
     socket.on('close', () => {
         closing = true;
-        if (idleTimer)
-            clearTimeout(idleTimer);
+        lane.stopTimer();
     });
     return {
         async close() {
             closing = true;
-            if (idleTimer)
-                clearTimeout(idleTimer);
+            lane.stopTimer();
             await Promise.race([lane.idle(), delay(limits.shutdownGraceMs)]);
             socket.close(1001, 'server shutting down');
         },

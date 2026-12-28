@@ -136,25 +136,20 @@ function assertContinuation(open, header, lineNumber) {
 }
 
 function parseRow(line, segment, lineNumber, records) {
-  let cells
   try {
-    cells = splitDelimited(line, segment.delimiter, lineNumber)
-  } catch (error) {
-    throw asToonlError(error)
-  }
-  if (cells.length !== segment.fields.length) {
-    throw toonlError(lineNumber, 'row arity mismatch')
-  }
-  const record = records ? {} : null
-  try {
+    const cells = splitDelimited(line, segment.delimiter, lineNumber)
+    if (cells.length !== segment.fields.length) {
+      throw toonlError(lineNumber, 'row arity mismatch')
+    }
+    const record = records ? {} : null
     for (let i = 0; i < cells.length; i++) {
       const value = parseToonlScalar(cells[i], lineNumber)
       if (record !== null) setKey(record, segment.fields[i], value)
     }
+    return record ?? cells
   } catch (error) {
     throw asToonlError(error)
   }
-  return record ?? cells
 }
 
 /**
@@ -221,143 +216,48 @@ function classifyLine(line, lineNumber, open, taggedLanes, records) {
  * unterminated tail is the normal shape of a stream someone is still writing.
  */
 function parseStreamInternal(input, options: any = {}) {
-  const laneOrder = []
+  const segmentsByLane = new Map()
   const lanes = new Map()
-  const anonymousSegments = []
-  const interleavedSegments = []
+  const runs = []
   let anonymous = null
-  let anonymousDeclared = false
-  let sawTaggedSyntax = false
-
-  function appendInterleavedRow(segment, row) {
-    if (!options.preserveInterleaving) return
-    const last = interleavedSegments.at(-1)
-    if (
-      last !== undefined &&
-      last.lane === segment.lane &&
-      last.delimiter === segment.delimiter &&
-      last.fieldText === segment.fieldText
-    ) {
-      last.rows.push(row)
-      return
-    }
-    interleavedSegments.push({
-      lane: segment.lane,
-      delimiter: segment.delimiter,
-      fields: segment.fields,
-      fieldText: segment.fieldText,
-      rows: [row],
-    })
-  }
-
-  function pushAnonymousSegment() {
-    if (anonymous === null) {
-      return
-    }
-    anonymousSegments.push({
-      delimiter: anonymous.delimiter,
-      fields: anonymous.fields,
-      fieldText: anonymous.fieldText,
-      lane: anonymous.lane,
-      rows: anonymous.rows,
-    })
-  }
-
-  function ensureLane(tag, header, lineNumber) {
-    let lane = lanes.get(tag)
-    if (lane === undefined) {
-      if (lanes.size >= TAGGED_LANE_LIMIT) {
-        throw toonlError(lineNumber, 'too many tagged lanes')
-      }
-      lane = { segments: [], current: null }
-      lanes.set(tag, lane)
-      laneOrder.push(tag)
-    } else if (lane.current !== null) {
-      lane.segments.push(lane.current)
-    }
-    lane.current = {
-      lane: tag,
-      delimiter: header.delimiter,
-      fields: header.fields,
-      fieldText: header.fieldText,
-      rows: [],
-    }
-    lane.delimiter = header.delimiter
-    lane.fields = header.fields
-    lane.fieldText = header.fieldText
-  }
 
   splitLines(input).forEach((line, index) => {
+    if (line === '') return
     const lineNumber = index + 1
-    if (line === '') {
-      return
-    }
-
     const step = classifyLine(line, lineNumber, anonymous, lanes, options.records)
-
     if (step.kind === 'trailer') {
-      pushAnonymousSegment()
       anonymous = null
       return
     }
-    if (step.kind === 'continuation') {
-      return
-    }
-    if (step.kind === 'tag-header') {
-      sawTaggedSyntax = true
-      ensureLane(step.header.tag, step.header, lineNumber)
-      return
-    }
-    if (step.kind === 'header') {
-      pushAnonymousSegment()
-      if (!anonymousDeclared) {
-        laneOrder.push(null)
-        anonymousDeclared = true
+    if (step.kind === 'continuation') return
+    if (step.kind === 'header' || step.kind === 'tag-header') {
+      const { tag, delimiter, fields, fieldText } = step.header
+      if (tag !== null && !lanes.has(tag) && lanes.size >= TAGGED_LANE_LIMIT) {
+        throw toonlError(lineNumber, 'too many tagged lanes')
       }
-      anonymous = {
-        lane: null,
-        delimiter: step.header.delimiter,
-        fields: step.header.fields,
-        fieldText: step.header.fieldText,
-        rowCount: 0,
-        rows: [],
-      }
+      const segment = { lane: tag, delimiter, fields, fieldText, rows: [], rowCount: 0 }
+      if (!segmentsByLane.has(tag)) segmentsByLane.set(tag, [])
+      segmentsByLane.get(tag).push(segment)
+      if (tag === null) anonymous = segment
+      else lanes.set(tag, segment)
       return
     }
-    if (step.kind === 'tagged-row') {
-      sawTaggedSyntax = true
-      const segment = lanes.get(step.tag).current
-      segment.rows.push(step.row)
-      appendInterleavedRow(segment, step.row)
-      return
+
+    const segment = step.kind === 'tagged-row' ? lanes.get(step.tag) : anonymous
+    segment.rows.push(step.row)
+    segment.rowCount++
+    if (!options.preserveInterleaving) return
+    const last = runs.at(-1)
+    if (last && last.lane === segment.lane && last.delimiter === segment.delimiter &&
+        last.fieldText === segment.fieldText) {
+      last.rows.push(step.row)
+    } else {
+      runs.push({ ...segment, rows: [step.row] })
     }
-    if (anonymous === null) {
-      throw toonlError(lineNumber, 'row before header')
-    }
-    anonymous.rows.push(step.row)
-    anonymous.rowCount += 1
-    appendInterleavedRow(anonymous, step.row)
   })
 
-  if (!sawTaggedSyntax) {
-    pushAnonymousSegment()
-    return anonymousSegments
-  }
-
-  const output = []
-  pushAnonymousSegment()
-  for (const laneKey of laneOrder) {
-    if (laneKey === null) {
-      output.push(...anonymousSegments)
-      continue
-    }
-    const lane = lanes.get(laneKey)
-    output.push(...lane.segments)
-    if (lane.current !== null) {
-      output.push(lane.current)
-    }
-  }
-  return options.preserveInterleaving === true ? interleavedSegments : output
+  if (options.preserveInterleaving && lanes.size > 0) return runs
+  return Array.from(segmentsByLane.values()).flat()
 }
 
 export function parseStream(input) {
@@ -375,23 +275,17 @@ export function parseRecords(input) {
  * transform). Cells are already canonical, so they are re-emitted verbatim.
  */
 export function closeTransform(input) {
-  return parseStreamInternal(input).map((segment) => {
-    const delimiter = segment.delimiter
-    const bracket = delimiter === DOCUMENT_DELIMITER ? '' : delimiter
-    const fields = segment.fields.map(canonicalKey).join(delimiter)
-    const rows = segment.rows.map((row) => `  ${row.join(delimiter)}\n`).join('')
-    return `[${segment.rows.length}${bracket}]{${fields}}:\n${rows}`
-  })
+  return parseStreamInternal(input).map(closeSegment)
 }
 
 export function closeTransformInterleaved(input) {
-  return parseStreamInternal(input, { preserveInterleaving: true }).map((segment) => {
-    const delimiter = segment.delimiter
-    const bracket = delimiter === DOCUMENT_DELIMITER ? '' : delimiter
-    const fields = segment.fields.map(canonicalKey).join(delimiter)
-    const rows = segment.rows.map((row) => `  ${row.join(delimiter)}\n`).join('')
-    return `[${segment.rows.length}${bracket}]{${fields}}:\n${rows}`
-  })
+  return parseStreamInternal(input, { preserveInterleaving: true }).map(closeSegment)
+}
+
+function closeSegment({ delimiter, fields, rows }) {
+  const bracket = delimiter === DOCUMENT_DELIMITER ? '' : delimiter
+  const body = rows.map((row) => `  ${row.join(delimiter)}\n`).join('')
+  return `[${rows.length}${bracket}]{${headerFieldText(delimiter, fields)}}:\n${body}`
 }
 
 // ---------------------------------------------------------------------------
@@ -648,59 +542,51 @@ function chunkText(decoder, chunk, stream) {
   return typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream })
 }
 
-function consumeBufferedLines(state, text, controller, onLine) {
-  state.buffer += text
-  let newline = state.buffer.indexOf('\n')
-  while (newline !== -1) {
-    const rawLine = state.buffer.slice(0, newline)
-    onLine(state, rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine, controller)
-    state.buffer = state.buffer.slice(newline + 1)
-    newline = state.buffer.indexOf('\n')
+function lineTransform(WebTransformStream: typeof TransformStream, convert, end = undefined) {
+  const decoder = new TextDecoder()
+  let pending = ''
+
+  function consume(text, controller) {
+    const chunk = pending ? pending + text : text
+    let start = 0
+    let newline
+    while ((newline = chunk.indexOf('\n', start)) !== -1) {
+      const end = chunk.charCodeAt(newline - 1) === 13 ? newline - 1 : newline
+      const output = convert(chunk.slice(start, end))
+      if (output) controller.enqueue(output)
+      start = newline + 1
+    }
+    pending = chunk.slice(start)
   }
+
+  return new WebTransformStream({
+    transform(chunk, controller) {
+      consume(chunkText(decoder, chunk, true), controller)
+    },
+    flush(controller) {
+      const tail = decoder.decode()
+      if (pending || tail) consume(tail + '\n', controller)
+      const output = end?.()
+      if (output) controller.enqueue(output)
+    },
+  })
 }
 
-function consumeBufferedFlush(state, controller, onLine) {
-  if (state.buffer !== '') {
-    const line = state.buffer.endsWith('\r') ? state.buffer.slice(0, -1) : state.buffer
-    state.buffer = ''
-    onLine(state, line, controller)
-  }
-}
-
-function enqueueRecordJson(record, controller) {
-  controller.enqueue(`${JSON.stringify(record)}\n`)
-}
-
-function enqueueDecodedRecord(state, line, controller) {
-  const record = consumeDecodeLine(state.decoder, line)
-  if (record !== undefined) {
-    controller.enqueue(record)
-  }
-}
-
-function enqueueJsonlRecord(state, line, controller) {
-  const record = consumeDecodeLine(state.decoder, line)
-  if (record !== undefined) {
-    enqueueRecordJson(record, controller)
-  }
-}
-
-function enqueueEncodedJson(state, line, controller) {
-  if (line === '') {
-    return
-  }
-  const parsed = JSON.parse(line)
-  const output = state.emitter.push(parsed)
-  if (output !== '') {
-    controller.enqueue(output)
-  }
-}
-
-function finishEmitter(state, controller) {
-  const output = state.emitter.end()
-  if (output !== '') {
-    controller.enqueue(output)
-  }
+function encodeTransform(options, map = undefined) {
+  const WebTransformStream = requireTransformStream()
+  const emitter = encodeToonlLines(options)
+  return new WebTransformStream({
+    transform(record, controller) {
+      const next = map ? map(record) : record
+      if (map && next == null) return
+      const output = emitter.push(next)
+      if (output) controller.enqueue(output)
+    },
+    flush(controller) {
+      const output = emitter.end()
+      if (output) controller.enqueue(output)
+    },
+  })
 }
 
 /**
@@ -708,83 +594,28 @@ function finishEmitter(state, controller) {
  * It shares the same line grammar and trailer checks as `decodeLines`.
  */
 export function ToonlDecodeStream() {
-  const WebTransformStream = requireTransformStream()
-  const state = { buffer: '', decoder: createDecodeState(), textDecoder: new TextDecoder() }
-
-  return new WebTransformStream({
-    transform(chunk, controller) {
-      consumeBufferedLines(
-        state,
-        chunkText(state.textDecoder, chunk, true),
-        controller,
-        enqueueDecodedRecord,
-      )
-    },
-    flush(controller) {
-      consumeBufferedLines(state, state.textDecoder.decode(), controller, enqueueDecodedRecord)
-      consumeBufferedFlush(state, controller, enqueueDecodedRecord)
-    },
-  })
+  const state = createDecodeState()
+  return lineTransform(requireTransformStream(), line => consumeDecodeLine(state, line))
 }
 
 /** Web Streams encoder: records in, TOONL text chunks out. */
 export function ToonlEncodeStream(options) {
-  const WebTransformStream = requireTransformStream()
-  const state = { emitter: encodeToonlLines(options) }
-
-  return new WebTransformStream({
-    transform(record, controller) {
-      const output = state.emitter.push(record)
-      if (output !== '') {
-        controller.enqueue(output)
-      }
-    },
-    flush(controller) {
-      finishEmitter(state, controller)
-    },
-  })
+  return encodeTransform(options)
 }
 
 /** JSONL text chunks in, TOONL text chunks out. */
 export function JsonlToToonl(options) {
   const WebTransformStream = requireTransformStream()
-  const state = { buffer: '', emitter: encodeToonlLines(options), textDecoder: new TextDecoder() }
-
-  return new WebTransformStream({
-    transform(chunk, controller) {
-      consumeBufferedLines(
-        state,
-        chunkText(state.textDecoder, chunk, true),
-        controller,
-        enqueueEncodedJson,
-      )
-    },
-    flush(controller) {
-      consumeBufferedLines(state, state.textDecoder.decode(), controller, enqueueEncodedJson)
-      consumeBufferedFlush(state, controller, enqueueEncodedJson)
-      finishEmitter(state, controller)
-    },
-  })
+  const emitter = encodeToonlLines(options)
+  return lineTransform(WebTransformStream, line => line === '' ? undefined : emitter.push(JSON.parse(line)), emitter.end)
 }
 
 /** TOONL text chunks in, JSONL text chunks out. */
 export function ToonlToJsonl() {
-  const WebTransformStream = requireTransformStream()
-  const state = { buffer: '', decoder: createDecodeState(), textDecoder: new TextDecoder() }
-
-  return new WebTransformStream({
-    transform(chunk, controller) {
-      consumeBufferedLines(
-        state,
-        chunkText(state.textDecoder, chunk, true),
-        controller,
-        enqueueJsonlRecord,
-      )
-    },
-    flush(controller) {
-      consumeBufferedLines(state, state.textDecoder.decode(), controller, enqueueJsonlRecord)
-      consumeBufferedFlush(state, controller, enqueueJsonlRecord)
-    },
+  const state = createDecodeState()
+  return lineTransform(requireTransformStream(), line => {
+    const record = consumeDecodeLine(state, line)
+    if (record !== undefined) return `${JSON.stringify(record)}\n`
   })
 }
 
@@ -796,24 +627,7 @@ export function recordTransform(fn, options) {
   if (typeof fn !== 'function') {
     throw toonlError(0, 'recordTransform requires a function')
   }
-  const WebTransformStream = requireTransformStream()
-  const state = { emitter: encodeToonlLines(options) }
-
-  return new WebTransformStream({
-    transform(record, controller) {
-      const next = fn(record)
-      if (next === undefined || next === null) {
-        return
-      }
-      const output = state.emitter.push(next)
-      if (output !== '') {
-        controller.enqueue(output)
-      }
-    },
-    flush(controller) {
-      finishEmitter(state, controller)
-    },
-  })
+  return encodeTransform(options, fn)
 }
 
 /** Converts a whole JSON document string to TOON. */

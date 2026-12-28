@@ -50,7 +50,7 @@ export function dualDialectStream(output, input, options) {
     const requestDialects = new Map();
     const rememberRequests = (decoded, dialect) => {
         for (const entry of Array.isArray(decoded) ? decoded : [decoded]) {
-            const key = requestKey(entry);
+            const key = messageKey(entry, 'request');
             if (key === undefined)
                 continue;
             requestDialects.delete(key);
@@ -63,7 +63,7 @@ export function dualDialectStream(output, input, options) {
     const answerDialect = (message) => {
         let dialect;
         for (const entry of Array.isArray(message) ? message : [message]) {
-            const key = responseKey(entry);
+            const key = messageKey(entry, 'response');
             const recorded = key === undefined ? undefined : requestDialects.get(key);
             if (recorded === undefined)
                 continue;
@@ -84,26 +84,12 @@ export function dualDialectStream(output, input, options) {
     const textEncoder = new TextEncoder();
     const writer = output.getWriter();
     const writable = new WritableStream({
-        async write(message) {
+        write(message) {
             const dialect = answerDialect(message) ?? peerDialect ?? preferred;
-            await writer.write(textEncoder.encode(encodeFrame(message, dialect)));
+            return writer.write(textEncoder.encode(encodeFrame(message, dialect)));
         },
-        async close() {
-            try {
-                await writer.close();
-            }
-            finally {
-                writer.releaseLock();
-            }
-        },
-        async abort(reason) {
-            try {
-                await writer.abort(reason);
-            }
-            finally {
-                writer.releaseLock();
-            }
-        },
+        close: () => writer.close().finally(() => writer.releaseLock()),
+        abort: (reason) => writer.abort(reason).finally(() => writer.releaseLock()),
     });
     let buffer = '';
     const reader = input.getReader();
@@ -174,23 +160,14 @@ export function dualDialectStream(output, input, options) {
                 return;
             }
             buffer = buffer.slice(start);
-            if (sniffDialect(buffer) === 'jsonrpc') {
-                // JSON frame: one line. JSON.stringify never emits a raw newline.
-                const end = buffer.indexOf('\n');
-                if (end < 0)
-                    return;
-                const frame = buffer.slice(0, end).replace(/\r$/, '');
-                buffer = buffer.slice(end + 1);
-                yield { frame, dialect: 'jsonrpc' };
-                continue;
-            }
-            // TOON frame: terminated by a blank line.
-            const end = buffer.search(/\r?\n\r?\n/);
-            if (end < 0)
+            const dialect = sniffDialect(buffer);
+            const delimiter = dialect === 'jsonrpc' ? /\r?\n/ : /\r?\n\r?\n/;
+            const end = delimiter.exec(buffer);
+            if (!end)
                 return;
-            const frame = buffer.slice(0, end);
-            buffer = buffer.slice(end).replace(/^\r?\n\r?\n/, '');
-            yield { frame, dialect: 'toonrpc' };
+            const frame = buffer.slice(0, end.index);
+            buffer = buffer.slice(end.index + end[0].length);
+            yield { frame, dialect };
         }
     }
     return { writable, readable };
@@ -245,25 +222,15 @@ function tryEncodeToon(value) {
 function decodeFrameStrict(frame, dialect) {
     return dialect === 'jsonrpc' ? JSON.parse(frame) : decode(frame);
 }
-/** The key of an inbound request's ID, or undefined for anything else. */
-function requestKey(entry) {
+function messageKey(entry, kind) {
     if (typeof entry !== 'object' || entry === null || Array.isArray(entry))
         return undefined;
-    const record = entry;
-    if (!Object.hasOwn(record, 'method') || !Object.hasOwn(record, 'id'))
+    if (Object.hasOwn(entry, 'method') !== (kind === 'request') || !Object.hasOwn(entry, 'id'))
         return undefined;
-    return JSON.stringify(record.id);
-}
-/** The key of an outgoing response's ID, or undefined for anything else. */
-function responseKey(entry) {
-    if (typeof entry !== 'object' || entry === null || Array.isArray(entry))
+    if (kind === 'response' && !Object.hasOwn(entry, 'result') && !Object.hasOwn(entry, 'error')) {
         return undefined;
-    const record = entry;
-    if (Object.hasOwn(record, 'method') || !Object.hasOwn(record, 'id'))
-        return undefined;
-    if (!Object.hasOwn(record, 'result') && !Object.hasOwn(record, 'error'))
-        return undefined;
-    return JSON.stringify(record.id);
+    }
+    return JSON.stringify(entry.id);
 }
 /**
  * The envelope the SDK expects, whatever the wire wore. A batch passes
@@ -271,7 +238,7 @@ function responseKey(entry) {
  */
 function normalizeInbound(decoded) {
     if (Array.isArray(decoded)) {
-        return decoded.map((element) => normalizeInbound(element));
+        return decoded.map(normalizeInbound);
     }
     if (typeof decoded !== 'object' || decoded === null) {
         return { jsonrpc: JSONRPC_VERSION, invalid: decoded };

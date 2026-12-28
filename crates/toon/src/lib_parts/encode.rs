@@ -57,15 +57,6 @@ impl Default for EncodeOptions {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ResolvedEncode {
-    delimiter: char,
-    indent_size: usize,
-    primitive_array_columns: bool,
-    object_array_columns: bool,
-    max_depth: usize,
-}
-
 /// Encodes a value as TOON v4.4 with explicit options.
 pub fn encode_with_options(value: &Value, options: EncodeOptions) -> Result<String, EncodeError> {
     encode_inner(value, options, None)
@@ -83,7 +74,7 @@ pub fn encode_with_replacer(
 
 fn encode_inner(
     value: &Value,
-    options: EncodeOptions,
+    mut options: EncodeOptions,
     replacer: Option<&EncodeReplacer>,
 ) -> Result<String, EncodeError> {
     validate_encode_delimiter(options.delimiter)?;
@@ -93,37 +84,37 @@ fn encode_inner(
             max_depth: None,
         });
     }
-    let extensions = options.profile == ToonProfile::RedDb;
-    let resolved = ResolvedEncode {
-        delimiter: options.delimiter,
-        indent_size: options.indent_size,
-        primitive_array_columns: extensions && options.primitive_array_columns,
-        object_array_columns: extensions && options.object_array_columns,
-        max_depth: options.max_depth,
-    };
-    let value = match replacer {
-        Some(replacer) => apply_replacer(value, replacer),
-        None => value.clone(),
-    };
-    validate_encode_depth_recursive(&value, 0, options.max_depth)?;
-    if extensions && options.cyclic_discriminated_arrays {
-        if let Value::Object(document) = &value {
-            let mut output = String::new();
+    if options.profile == ToonProfile::Canonical {
+        options.primitive_array_columns = false;
+        options.object_array_columns = false;
+        options.cyclic_discriminated_arrays = false;
+    }
+    let replaced = replacer.map(|callback| apply_replacer(value, callback));
+    let value = replaced.as_ref().unwrap_or(value);
+    if options.max_depth != 0 {
+        validate_encode_depth_recursive(value, 0, options.max_depth)?;
+    }
+    let mut output = String::new();
+    if options.cyclic_discriminated_arrays {
+        if let Value::Object(document) = value {
             if write_cyclic_discriminated_arrays(
                 &mut output,
                 document,
                 options.delimiter,
                 options.max_depth,
             )? {
-                return Ok(output.trim_end_matches('\n').to_owned());
+                output.truncate(output.trim_end_matches('\n').len());
+                return Ok(output);
             }
         }
     }
-    Ok(encode_value(&value, resolved).join("\n"))
+    let mut encoder = DocumentEncoder { options, output };
+    encoder.write_value(value, Position::Root, 0);
+    Ok(encoder.output)
 }
 
 fn validate_encode_depth_recursive(value: &Value, depth: usize, max_depth: usize) -> Result<(), EncodeError> {
-    if max_depth != 0 && depth > max_depth {
+    if depth > max_depth {
         return Err(EncodeError {
             message: "maximum nesting depth exceeded",
             max_depth: Some(max_depth),
@@ -132,22 +123,15 @@ fn validate_encode_depth_recursive(value: &Value, depth: usize, max_depth: usize
     match value {
         Value::Object(document) => {
             for field in &document.fields {
-                match &field.value {
-                    Value::Object(nested) => {
-                        validate_encode_depth_recursive(&Value::Object(nested.clone()), depth + 1, max_depth)?;
-                    }
-                    Value::Array(array) => {
-                        validate_encode_depth_recursive(&Value::Array(array.clone()), depth, max_depth)?;
-                    }
-                    _ => {}
+                if !field.value.is_primitive() {
+                    let child_depth = depth + usize::from(matches!(field.value, Value::Object(_)));
+                    validate_encode_depth_recursive(&field.value, child_depth, max_depth)?;
                 }
             }
         }
-        Value::Array(array) => {
-            for item in array.values() {
-                if !item.is_primitive() {
-                    validate_encode_depth_recursive(&item, depth + 1, max_depth)?;
-                }
+        Value::Array(Array::List(items)) => {
+            for item in items.iter().filter(|v| !v.is_primitive()) {
+                validate_encode_depth_recursive(item, depth + 1, max_depth)?;
             }
         }
         _ => {}
@@ -155,466 +139,227 @@ fn validate_encode_depth_recursive(value: &Value, depth: usize, max_depth: usize
     Ok(())
 }
 
-fn encode_value(value: &Value, options: ResolvedEncode) -> Vec<String> {
-    if let Value::String(text) = value {
-        // A document-leading U+FEFF is a byte-order mark the decoder removes
-        // (§12), so a root string beginning with one is quoted to keep it.
-        if text.starts_with('\u{feff}') {
-            return vec![quote_string(text)];
+#[derive(Clone, Copy, PartialEq)]
+enum Position<'a> {
+    Root,
+    Item,
+    Field(&'a str),
+}
+
+struct DocumentEncoder {
+    options: EncodeOptions,
+    output: String,
+}
+
+impl DocumentEncoder {
+    fn next_line(&mut self, depth: usize) {
+        self.output.push('\n');
+        self.output.extend(std::iter::repeat(' ').take(depth * self.options.indent_size));
+    }
+
+    /// The first field of a list item may carry a tabular, primitive-array, or
+    /// keyed header on the hyphen line, with its body indented two levels deeper.
+    fn write_value(&mut self, value: &Value, position: Position<'_>, depth: usize) {
+        if let Position::Field(name) = position {
+            self.write_key(name);
+        } else if position == Position::Item {
+            self.output.push('-');
+            if value.as_object().is_some_and(Document::is_empty) {
+                return;
+            }
+            self.output.push(' ');
+        }
+        let field = matches!(position, Position::Field(_));
+        match value {
+            Value::Object(document) => {
+                if position != Position::Item && document.len() >= 2 {
+                    let entries = document.fields.iter().map(|f| (Some(f.key.as_str()), &f.value));
+                    if self.write_table(entries, depth, true) {
+                        return;
+                    }
+                }
+                if field {
+                    self.output.push(':');
+                }
+                let child_depth = depth + usize::from(position != Position::Root);
+                for (index, entry) in document.fields.iter().enumerate() {
+                    if field || index > 0 {
+                        self.next_line(child_depth);
+                    }
+                    self.write_value(&entry.value, Position::Field(&entry.key), child_depth);
+                }
+            }
+            Value::Array(Array::List(items)) => {
+                if items.is_empty() && position != Position::Item {
+                    self.output.push_str(if field { ": []" } else { "[]" });
+                    return;
+                }
+                let inline = items.iter().all(Value::is_primitive);
+                if !inline && position != Position::Item
+                    && self.write_table(items.iter().map(|v| (None, v)), depth, false)
+                {
+                    return;
+                }
+                self.write_header(items.len(), None, false);
+                if inline && !items.is_empty() {
+                    self.output.push(' ');
+                    self.write_cells(items, None);
+                } else {
+                    for item in items {
+                        self.next_line(depth + 1);
+                        self.write_value(item, Position::Item, depth + 1);
+                    }
+                }
+            }
+            // A document-leading U+FEFF is a byte-order mark the decoder removes
+            // (§12), so a root string beginning with one is quoted to keep it.
+            Value::String(text) if position == Position::Root && text.starts_with('\u{feff}') => {
+                quote_into(&mut self.output, text);
+            }
+            _ => {
+                if field {
+                    self.output.push_str(": ");
+                }
+                self.write_primitive(value, None);
+            }
         }
     }
-    if value.is_primitive() {
-        return vec![canonical_primitive_text(value, options.delimiter)];
-    }
-    match value {
-        Value::Array(array) => encode_array(None, &array.values(), 0, options),
-        Value::Object(document) => match canonical_keyed_shape(document, 1, options) {
-            Some(shape) => encode_keyed(None, document, &shape, 0, options),
-            None => encode_object(document, 0, options),
-        },
-        _ => unreachable!("primitives handled above"),
-    }
-}
 
-fn encode_object(document: &Document, depth: usize, options: ResolvedEncode) -> Vec<String> {
-    document
-        .fields
-        .iter()
-        .flat_map(|field| encode_field(&field.key, &field.value, depth, options))
-        .collect()
-}
-
-fn encode_field(key: &str, value: &Value, depth: usize, options: ResolvedEncode) -> Vec<String> {
-    let prefix = indentation(depth, options) + &canonical_key(key);
-    if value.is_primitive() {
-        return vec![format!("{prefix}: {}", canonical_primitive_text(value, options.delimiter))];
-    }
-    match value {
-        Value::Array(array) => encode_array(Some(key), &array.values(), depth, options),
-        Value::Object(document) => {
-            if let Some(shape) = canonical_keyed_shape(document, depth + 1, options) {
-                return encode_keyed(Some(key), document, &shape, depth, options);
-            }
-            let mut lines = vec![format!("{prefix}:")];
-            if !document.fields.is_empty() {
-                lines.extend(encode_object(document, depth + 1, options));
-            }
-            lines
+    fn write_header(&mut self, len: usize, columns: Option<&[Column<'_>]>, keyed: bool) {
+        let delimiter = self.options.delimiter;
+        self.output.push('[');
+        self.output.push_str(&len.to_string());
+        if keyed {
+            self.output.push(':');
         }
-        _ => unreachable!("primitives handled above"),
-    }
-}
-
-fn encode_array(
-    key: Option<&str>,
-    values: &[Value],
-    depth: usize,
-    options: ResolvedEncode,
-) -> Vec<String> {
-    let prefix = indentation(depth, options);
-    if values.is_empty() {
-        return vec![match key {
-            None => format!("{prefix}[]"),
-            Some(key) => format!("{prefix}{}: []", canonical_key(key)),
-        }];
-    }
-    if values.iter().all(Value::is_primitive) {
-        return vec![format!(
-            "{prefix}{} {}",
-            header(key, values.len(), None, options.delimiter, false),
-            encode_cells(values, options.delimiter)
-        )];
-    }
-    if let Some(shape) = canonical_tabular_shape(values, depth + 1, options) {
-        return encode_tabular(key, values, &shape, depth, options);
-    }
-    let mut lines = vec![format!(
-        "{prefix}{}",
-        header(key, values.len(), None, options.delimiter, false)
-    )];
-    for item in values {
-        lines.extend(encode_list_item(item, depth + 1, options));
-    }
-    lines
-}
-
-fn encode_tabular(
-    key: Option<&str>,
-    rows: &[Value],
-    shape: &TabularShape,
-    depth: usize,
-    options: ResolvedEncode,
-) -> Vec<String> {
-    let mut lines = vec![format!(
-        "{}{}",
-        indentation(depth, options),
-        header(key, rows.len(), Some(&shape.fields), options.delimiter, false)
-    )];
-    for row in rows {
-        let (cells, children) = encode_tabular_row(row, &shape.paths, depth + 2, options);
-        lines.push(format!("{}{}", indentation(depth + 1, options), cells));
-        lines.extend(children);
-    }
-    lines
-}
-
-fn encode_keyed(
-    key: Option<&str>,
-    document: &Document,
-    shape: &TabularShape,
-    depth: usize,
-    options: ResolvedEncode,
-) -> Vec<String> {
-    let mut lines = vec![format!(
-        "{}{}",
-        indentation(depth, options),
-        header(key, document.fields.len(), Some(&shape.fields), options.delimiter, true)
-    )];
-    for field in &document.fields {
-        let (cells, children) =
-            encode_tabular_row(&field.value, &shape.paths, depth + 2, options);
-        lines.push(format!(
-            "{}{}: {cells}",
-            indentation(depth + 1, options),
-            canonical_key(&field.key)
-        ));
-        lines.extend(children);
-    }
-    lines
-}
-
-fn encode_list_item(value: &Value, depth: usize, options: ResolvedEncode) -> Vec<String> {
-    let prefix = format!("{}-", indentation(depth, options));
-    if value.is_primitive() {
-        return vec![format!("{prefix} {}", canonical_primitive_text(value, options.delimiter))];
-    }
-    match value {
-        Value::Array(array) => {
-            let values = array.values();
-            if values.is_empty() {
-                return vec![format!(
-                    "{prefix} {}",
-                    header(None, 0, None, options.delimiter, false)
-                )];
-            }
-            if values.iter().all(Value::is_primitive) {
-                return vec![format!(
-                    "{prefix} {} {}",
-                    header(None, values.len(), None, options.delimiter, false),
-                    encode_cells(&values, options.delimiter)
-                )];
-            }
-            let mut lines = vec![format!(
-                "{prefix} {}",
-                header(None, values.len(), None, options.delimiter, false)
-            )];
-            for item in &values {
-                lines.extend(encode_list_item(item, depth + 1, options));
-            }
-            lines
+        if delimiter != DOCUMENT_DELIMITER {
+            self.output.push(delimiter);
         }
-        Value::Object(document) => encode_object_list_item(document, depth, options),
-        _ => unreachable!("primitives handled above"),
-    }
-}
-
-fn encode_object_list_item(
-    document: &Document,
-    depth: usize,
-    options: ResolvedEncode,
-) -> Vec<String> {
-    let Some((first, rest)) = document.fields.split_first() else {
-        return vec![format!("{}-", indentation(depth, options))];
-    };
-
-    let mut lines = if let Some(special) = encode_first_container(&first.key, &first.value, depth, options) {
-        special
-    } else if first.value.is_primitive() {
-        vec![format!(
-            "{}- {}: {}",
-            indentation(depth, options),
-            canonical_key(&first.key),
-            canonical_primitive_text(&first.value, options.delimiter)
-        )]
-    } else if let Value::Array(array) = &first.value {
-        let values = array.values();
-        if values.is_empty() {
-            vec![format!(
-                "{}- {}: []",
-                indentation(depth, options),
-                canonical_key(&first.key)
-            )]
-        } else {
-            let mut lines = vec![format!(
-                "{}- {}",
-                indentation(depth, options),
-                header(Some(&first.key), values.len(), None, options.delimiter, false)
-            )];
-            for item in &values {
-                lines.extend(encode_list_item(item, depth + 2, options));
-            }
-            lines
+        self.output.push(']');
+        if let Some(fields) = columns {
+            self.write_fields(fields);
         }
-    } else {
-        let Value::Object(nested) = &first.value else {
-            unreachable!("primitives and arrays handled above");
+        self.output.push(':');
+    }
+
+    fn write_fields(&mut self, fields: &[Column<'_>]) {
+        self.output.push('{');
+        for (i, field) in fields.iter().enumerate() {
+            if i != 0 {
+                self.output.push(self.options.delimiter);
+            }
+            self.write_key(field.name);
+            match &field.kind {
+                ColumnKind::List(sep) => self.output.push_str(&format!("[{sep}]")),
+                ColumnKind::Fixed(len) => {
+                    let marker = delimiter_prefix_text(self.options.delimiter);
+                    self.output.push_str(&format!("[{len}{marker}]"));
+                }
+                ColumnKind::Nested(children) | ColumnKind::ChildTable(children) => self.write_fields(children),
+                ColumnKind::Scalar => {}
+            }
+        }
+        self.output.push('}');
+    }
+
+    fn write_table<'a>(
+        &mut self,
+        rows: impl ExactSizeIterator<Item = (Option<&'a str>, &'a Value)> + Clone,
+        depth: usize,
+        keyed: bool,
+    ) -> bool {
+        let values = rows.clone().map(|(_, value)| value).collect::<Vec<_>>();
+        let Some(fields) = tabular_shape(&values, &self.options) else {
+            return false;
         };
-        let mut lines = vec![format!(
-            "{}- {}:",
-            indentation(depth, options),
-            canonical_key(&first.key)
-        )];
-        if !nested.fields.is_empty() {
-            lines.extend(encode_object(nested, depth + 2, options));
+        self.write_header(rows.len(), Some(&fields), keyed);
+        for (key, row) in rows {
+            self.write_row(row, &fields, depth + 1, key);
         }
-        lines
-    };
-
-    for field in rest {
-        lines.extend(encode_field(&field.key, &field.value, depth + 1, options));
+        true
     }
-    lines
-}
 
-/// The first field of a list item may carry a tabular, primitive-array, or
-/// keyed header on the hyphen line, with its body indented two levels deeper.
-fn encode_first_container(
-    key: &str,
-    value: &Value,
-    depth: usize,
-    options: ResolvedEncode,
-) -> Option<Vec<String>> {
-    if let Value::Array(array) = value {
-        let values = array.values();
-        if !values.is_empty() && values.iter().all(Value::is_primitive) {
-            return Some(vec![format!(
-                "{}- {} {}",
-                indentation(depth, options),
-                header(Some(key), values.len(), None, options.delimiter, false),
-                encode_cells(&values, options.delimiter)
-            )]);
+    fn write_row(&mut self, row: &Value, fields: &[Column<'_>], depth: usize, key: Option<&str>) {
+        self.next_line(depth);
+        if let Some(key) = key {
+            self.write_key(key);
+            self.output.push_str(": ");
         }
-        if let Some(shape) = canonical_tabular_shape(&values, depth + 1, options) {
-            let mut lines = vec![format!(
-                "{}- {}",
-                indentation(depth, options),
-                header(
-                    Some(key),
-                    values.len(),
-                    Some(&shape.fields),
-                    options.delimiter,
-                    false
-                )
-            )];
-            for row in &values {
-                let (cells, children) =
-                    encode_tabular_row(row, &shape.paths, depth + 3, options);
-                lines.push(format!("{}{}", indentation(depth + 2, options), cells));
-                lines.extend(children);
+        let mut children = Vec::new();
+        self.write_columns(row, fields, &mut children);
+        for (values, columns) in children {
+            for child in values {
+                self.write_row(child, columns, depth + 1, None);
             }
-            return Some(lines);
         }
     }
-    if let Value::Object(document) = value {
-        if let Some(shape) = canonical_keyed_shape(document, depth + 1, options) {
-            let mut lines = vec![format!(
-                "{}- {}",
-                indentation(depth, options),
-                header(
-                    Some(key),
-                    document.fields.len(),
-                    Some(&shape.fields),
-                    options.delimiter,
-                    true
-                )
-            )];
-            for field in &document.fields {
-                let (cells, children) =
-                    encode_tabular_row(&field.value, &shape.paths, depth + 3, options);
-                lines.push(format!(
-                    "{}{}: {cells}",
-                    indentation(depth + 2, options),
-                    canonical_key(&field.key)
-                ));
-                lines.extend(children);
+
+    fn write_columns<'a>(
+        &mut self,
+        row: &'a Value,
+        fields: &'a [Column<'a>],
+        children: &mut Vec<(&'a [Value], &'a [Column<'a>])>,
+    ) {
+        for (i, field) in fields.iter().enumerate() {
+            if i != 0 {
+                self.output.push(self.options.delimiter);
             }
-            return Some(lines);
+            let cell = match row {
+                Value::Object(doc) => doc.get(field.name).expect("validated column"),
+                _ => row,
+            };
+            match &field.kind {
+                ColumnKind::Scalar => self.write_primitive(cell, None),
+                ColumnKind::Nested(columns) => self.write_columns(cell, columns, children),
+                ColumnKind::ChildTable(columns) => {
+                    let values = cell.as_array().expect("validated child table").as_slice();
+                    self.output.push_str(&values.len().to_string());
+                    children.push((values, columns));
+                }
+                ColumnKind::Fixed(_) => self.write_cells(cell.as_array().unwrap().as_slice(), None),
+                ColumnKind::List(sep) => self.write_cells(cell.as_array().unwrap().as_slice(), Some(*sep)),
+            }
         }
     }
-    None
-}
 
-// ---------------------------------------------------------------------------
-// Shape detection
-// ---------------------------------------------------------------------------
-
-fn canonical_tabular_shape(
-    values: &[Value],
-    depth: usize,
-    options: ResolvedEncode,
-) -> Option<TabularShape> {
-    tabular_shape(values, shape_options(options), depth)
-        .expect("canonical depth was validated before shape detection")
-}
-
-fn canonical_keyed_shape(
-    document: &Document,
-    depth: usize,
-    options: ResolvedEncode,
-) -> Option<TabularShape> {
-    if document.fields.len() < 2 {
-        return None;
-    }
-    let rows = document
-        .fields
-        .iter()
-        .map(|field| field.value.clone())
-        .collect::<Vec<_>>();
-    canonical_tabular_shape(&rows, depth, options)
-}
-
-fn shape_options(options: ResolvedEncode) -> ShapeOptions {
-    ShapeOptions {
-        primitive_array_columns: options.primitive_array_columns,
-        object_array_columns: options.object_array_columns,
-        delimiter: options.delimiter,
-        max_depth: options.max_depth,
-    }
-}
-
-fn encode_tabular_row(
-    value: &Value,
-    paths: &[ColumnPath],
-    child_depth: usize,
-    options: ResolvedEncode,
-) -> (String, Vec<String>) {
-    let mut cells = Vec::new();
-    let mut children = Vec::new();
-    for path in paths {
-        let cell = value_at_path(value, &path.path).expect("shape detection verified row paths");
-        if !path.child_fields.is_empty() {
-            let Value::Array(array) = cell else {
-                unreachable!("shape detection verified child-table arrays");
-            };
-            cells.push(array.values().len().to_string());
-            let mut child_paths = Vec::new();
-            collect_leaf_paths(&path.child_fields, &mut Vec::new(), &mut child_paths);
-            for child in array.values() {
-                let (child_cells, descendants) =
-                    encode_tabular_row(&child, &child_paths, child_depth + 1, options);
-                children.push(format!("{}{}", indentation(child_depth, options), child_cells));
-                children.extend(descendants);
+    fn write_cells(&mut self, values: &[Value], list_delimiter: Option<char>) {
+        let active = self.options.delimiter;
+        for (i, value) in values.iter().enumerate() {
+            if i != 0 {
+                self.output.push(list_delimiter.unwrap_or(active));
             }
-        } else if path.fixed_len.is_some() {
-            let Value::Array(array) = cell else {
-                unreachable!("shape detection verified fixed-width arrays");
-            };
-            cells.extend(
-                array
-                    .values()
-                    .iter()
-                    .map(|item| canonical_primitive_text(item, options.delimiter)),
-            );
-        } else if let Some(list_delimiter) = path.list_delimiter {
-            let Value::Array(array) = cell else {
-                unreachable!("shape detection verified primitive-array columns");
-            };
-            cells.push(
-                array
-                    .values()
-                    .iter()
-                    .map(|item| {
-                        canonical_list_item_text(item, options.delimiter, list_delimiter)
-                    })
-                    .collect::<Vec<_>>()
-                    .join(&list_delimiter.to_string()),
-            );
+            self.write_primitive(value, list_delimiter);
+        }
+    }
+
+    fn write_key(&mut self, name: &str) {
+        if is_bare_key(name) {
+            self.output.push_str(name);
         } else {
-            cells.push(canonical_primitive_text(cell, options.delimiter));
+            quote_into(&mut self.output, name);
         }
-    };
-    (cells.join(&options.delimiter.to_string()), children)
+    }
+
+    /// Like [`primitive_text`], but strings use the canonical v4.4 quoting rule.
+    fn write_primitive(&mut self, value: &Value, list_delimiter: Option<char>) {
+        let delimiter = self.options.delimiter;
+        if let Value::String(text) = value {
+            if canonical_needs_quotes(text, delimiter)
+                || list_delimiter.is_some_and(|sep| text.contains(sep))
+            {
+                quote_into(&mut self.output, text);
+            } else {
+                self.output.push_str(text);
+            }
+        } else {
+            self.output.push_str(&primitive_text(value, delimiter));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Lexical helpers
 // ---------------------------------------------------------------------------
-
-fn header(
-    key: Option<&str>,
-    length: usize,
-    fields: Option<&[HeaderFieldShape]>,
-    delimiter: char,
-    keyed: bool,
-) -> String {
-    let encoded_key = key.map(canonical_key).unwrap_or_default();
-    let marker = if keyed { ":" } else { "" };
-    let delimiter_marker = delimiter_prefix_text(delimiter);
-    let field_text = fields.map_or(String::new(), |fields| {
-        format!("{{{}}}", format_fields(fields, delimiter))
-    });
-    format!("{encoded_key}[{length}{marker}{delimiter_marker}]{field_text}:")
-}
-
-fn format_fields(fields: &[HeaderFieldShape], delimiter: char) -> String {
-    fields
-        .iter()
-        .map(|field| {
-            let name = canonical_key(&field.key);
-            if let Some(list_delimiter) = field.list_delimiter {
-                return format!("{name}[{list_delimiter}]");
-            }
-            if let Some(fixed_len) = field.fixed_len {
-                return format!("{name}[{fixed_len}{}]", delimiter_prefix_text(delimiter));
-            }
-            if field.children.is_empty() {
-                name
-            } else {
-                format!("{name}{{{}}}", format_fields(&field.children, delimiter))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(&delimiter.to_string())
-}
-
-fn canonical_list_item_text(
-    value: &Value,
-    active_delimiter: char,
-    list_delimiter: char,
-) -> String {
-    let Value::String(value) = value else {
-        return canonical_primitive_text(value, active_delimiter);
-    };
-    if canonical_needs_quotes(value, active_delimiter) || value.contains(list_delimiter) {
-        quote_string(value)
-    } else {
-        value.to_owned()
-    }
-}
-
-fn encode_cells(values: &[Value], delimiter: char) -> String {
-    values
-        .iter()
-        .map(|value| canonical_primitive_text(value, delimiter))
-        .collect::<Vec<_>>()
-        .join(&delimiter.to_string())
-}
-
-/// Like [`primitive_text`], but strings use the canonical v4.4 quoting rule.
-fn canonical_primitive_text(value: &Value, delimiter: char) -> String {
-    match value {
-        Value::String(text) => canonical_string_literal(text, delimiter),
-        _ => primitive_text(value, delimiter),
-    }
-}
-
-fn canonical_string_literal(value: &str, delimiter: char) -> String {
-    if canonical_needs_quotes(value, delimiter) {
-        quote_string(value)
-    } else {
-        value.to_owned()
-    }
-}
 
 /// The §7.2 quoting checklist as the v4.4 reference encoder applies it:
 /// whitespace is tested against ASCII space and tab only (the TS
@@ -633,10 +378,6 @@ fn canonical_needs_quotes(value: &str, delimiter: char) -> bool {
         || value.starts_with('#')
 }
 
-fn indentation(depth: usize, options: ResolvedEncode) -> String {
-    " ".repeat(depth * options.indent_size)
-}
-
 // ---------------------------------------------------------------------------
 // Replacer
 // ---------------------------------------------------------------------------
@@ -652,7 +393,7 @@ fn apply_replacer(root: &Value, replacer: &EncodeReplacer) -> Value {
 
 fn transform_children(value: &Value, replacer: &EncodeReplacer, path: &[PathSegment]) -> Value {
     match value {
-        Value::Array(array) => transform_array(&array.values(), replacer, path),
+        Value::Array(array) => transform_array(array.as_slice(), replacer, path),
         Value::Object(document) => transform_object(document, replacer, path),
         _ => value.clone(),
     }

@@ -51,172 +51,88 @@ pub(super) fn lex(query: &str) -> Result<Vec<Token>, String> {
     let mut tokens = Vec::new();
     let mut chars = query.char_indices().peekable();
 
-    while let Some((index, character)) = chars.next() {
-        match character {
-            character if character.is_whitespace() => {}
-            ':' => tokens.push(Token::Colon),
-            ',' => tokens.push(Token::Comma),
-            // `..` is one token, but only when the dots touch: `. .` stays two
-            // identities, and `.a` still opens a field.
-            '.' => {
-                let next = chars.peek().copied();
-                if matches!(next, Some((position, '.')) if position == index + 1) {
-                    chars.next();
-                    tokens.push(Token::DotDot);
-                } else if matches!(next, Some((position, character))
-                    if position == index + 1 && is_ident_start(character))
-                {
-                    tokens.push(Token::FieldDot);
-                } else {
-                    tokens.push(Token::Dot);
-                }
-            }
-            '|' => tokens.push(if consume_char(&mut chars, '=') {
-                Token::Assign(AssignOp::Update)
-            } else {
-                Token::Pipe
-            }),
-            '+' => tokens.push(if consume_char(&mut chars, '=') {
-                Token::Assign(AssignOp::Arithmetic(BinaryOp::Add))
-            } else {
-                Token::Plus
-            }),
-            '%' => tokens.push(if consume_char(&mut chars, '=') {
-                Token::Assign(AssignOp::Arithmetic(BinaryOp::Modulo))
-            } else {
-                Token::Percent
-            }),
-            '?' => tokens.push(Token::Question),
-            '-' => tokens.push(if consume_char(&mut chars, '=') {
-                Token::Assign(AssignOp::Arithmetic(BinaryOp::Subtract))
-            } else {
-                Token::Minus
-            }),
-            '*' => tokens.push(if consume_char(&mut chars, '=') {
-                Token::Assign(AssignOp::Arithmetic(BinaryOp::Multiply))
-            } else {
-                Token::Star
-            }),
-            '/' => {
-                if consume_char(&mut chars, '/') {
-                    tokens.push(if consume_char(&mut chars, '=') {
-                        Token::Assign(AssignOp::Alternative)
-                    } else {
-                        Token::Alternative
-                    });
-                } else if consume_char(&mut chars, '=') {
-                    tokens.push(Token::Assign(AssignOp::Arithmetic(BinaryOp::Divide)));
-                } else {
-                    tokens.push(Token::Slash);
-                }
-            }
-            '(' => tokens.push(Token::LParen),
-            ')' => tokens.push(Token::RParen),
-            '[' => tokens.push(Token::LBracket),
-            ']' => tokens.push(Token::RBracket),
-            '{' => tokens.push(Token::LBrace),
-            '}' => tokens.push(Token::RBrace),
-            ';' => tokens.push(Token::Semicolon),
-            '=' => {
-                if consume_char(&mut chars, '=') {
-                    tokens.push(Token::EqualEqual);
-                } else {
-                    tokens.push(Token::Assign(AssignOp::Set));
-                }
-            }
-            '!' => {
-                expect_char(&mut chars, '=')?;
-                tokens.push(Token::NotEqual);
-            }
-            '<' => {
-                if consume_char(&mut chars, '=') {
-                    tokens.push(Token::LessEqual);
-                } else {
-                    tokens.push(Token::Less);
-                }
-            }
-            '>' => {
-                if consume_char(&mut chars, '=') {
-                    tokens.push(Token::GreaterEqual);
-                } else {
-                    tokens.push(Token::Greater);
-                }
-            }
-            '$' => {
-                let Some((start, character)) = chars.peek().copied() else {
-                    return Err("expected variable name after `$`".to_owned());
+    while let Some((index, c)) = chars.next() {
+        let token = match c {
+            c if c.is_whitespace() => continue,
+            ':' => Token::Colon,
+            ',' => Token::Comma,
+            '.' if chars.next_if(|&(_, c)| c == '.').is_some() => Token::DotDot,
+            '.' if chars.peek().is_some_and(|&(_, c)| is_ident_start(c)) => Token::FieldDot,
+            '.' => Token::Dot,
+            '?' => Token::Question,
+            '(' => Token::LParen,
+            ')' => Token::RParen,
+            '[' => Token::LBracket,
+            ']' => Token::RBracket,
+            '{' => Token::LBrace,
+            '}' => Token::RBrace,
+            ';' => Token::Semicolon,
+            '!' if chars.next_if(|&(_, c)| c == '=').is_some() => Token::NotEqual,
+            '!' => return Err("expected `=`".to_owned()),
+            '=' | '<' | '>' => match (c, chars.next_if(|&(_, next)| next == '=').is_some()) {
+                ('=', true) => Token::EqualEqual,
+                ('=', false) => Token::Assign(AssignOp::Set),
+                ('<', true) => Token::LessEqual,
+                ('<', false) => Token::Less,
+                (_, true) => Token::GreaterEqual,
+                (_, false) => Token::Greater,
+            },
+            '|' | '+' | '-' | '*' | '%' | '/' => {
+                use AssignOp::Arithmetic;
+                let (plain, assign) = match c {
+                    '|' => (Token::Pipe, AssignOp::Update),
+                    '+' => (Token::Plus, Arithmetic(BinaryOp::Add)),
+                    '-' => (Token::Minus, Arithmetic(BinaryOp::Subtract)),
+                    '*' => (Token::Star, Arithmetic(BinaryOp::Multiply)),
+                    '%' => (Token::Percent, Arithmetic(BinaryOp::Modulo)),
+                    _ if chars.next_if(|&(_, next)| next == '/').is_some() => {
+                        (Token::Alternative, AssignOp::Alternative)
+                    }
+                    _ => (Token::Slash, Arithmetic(BinaryOp::Divide)),
                 };
-                if !is_ident_start(character) {
-                    return Err("expected variable name after `$`".to_owned());
-                }
-                let end = read_ident_end(query, start);
-                tokens.push(Token::Variable(query[start..end].to_owned()));
-                while matches!(chars.peek(), Some((next_index, _)) if *next_index < end) {
-                    chars.next();
-                }
-            }
-            '@' => {
-                let Some((start, character)) = chars.peek().copied() else {
-                    return Err("expected format name after `@`".to_owned());
-                };
-                if !is_ident_start(character) {
-                    return Err("expected format name after `@`".to_owned());
-                }
-                let end = read_ident_end(query, start);
-                tokens.push(Token::Format(query[start..end].to_owned()));
-                while matches!(chars.peek(), Some((next_index, _)) if *next_index < end) {
-                    chars.next();
+                if chars.next_if(|&(_, next)| next == '=').is_some() {
+                    Token::Assign(assign)
+                } else {
+                    plain
                 }
             }
             '"' => {
                 let (parts, end) = read_string(query, index)?;
-                tokens.push(Token::String(parts));
-                while matches!(chars.peek(), Some((next_index, _)) if *next_index < end) {
-                    chars.next();
+                while chars.next_if(|&(i, _)| i < end).is_some() {}
+                Token::String(parts)
+            }
+            c if c.is_ascii_digit() => {
+                while chars
+                    .next_if(|&(_, c)| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E'))
+                    .is_some()
+                {}
+                let end = chars.peek().map_or(query.len(), |&(i, _)| i);
+                Token::Number(query[index..end].to_owned())
+            }
+            c if c == '$' || c == '@' || is_ident_start(c) => {
+                let start = if is_ident_start(c) {
+                    index
+                } else {
+                    let Some((i, _)) = chars.next_if(|&(_, c)| is_ident_start(c)) else {
+                        let kind = if c == '$' { "variable" } else { "format" };
+                        return Err(format!("expected {kind} name after `{c}`"));
+                    };
+                    i
+                };
+                while chars.next_if(|&(_, c)| is_ident_continue(c)).is_some() {}
+                let end = chars.peek().map_or(query.len(), |&(i, _)| i);
+                let name = query[start..end].to_owned();
+                match c {
+                    '$' => Token::Variable(name),
+                    '@' => Token::Format(name),
+                    _ => Token::Ident(name),
                 }
             }
-            character if character.is_ascii_digit() => {
-                let end = read_number_end(query, index);
-                tokens.push(Token::Number(query[index..end].to_owned()));
-                while matches!(chars.peek(), Some((next_index, _)) if *next_index < end) {
-                    chars.next();
-                }
-            }
-            character if is_ident_start(character) => {
-                let end = read_ident_end(query, index);
-                tokens.push(Token::Ident(query[index..end].to_owned()));
-                while matches!(chars.peek(), Some((next_index, _)) if *next_index < end) {
-                    chars.next();
-                }
-            }
-            _ => return Err(format!("unsupported character `{character}`")),
-        }
+            _ => return Err(format!("unsupported character `{c}`")),
+        };
+        tokens.push(token);
     }
-
     Ok(tokens)
-}
-
-fn expect_char(
-    chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
-    expected: char,
-) -> Result<(), String> {
-    if consume_char(chars, expected) {
-        Ok(())
-    } else {
-        Err(format!("expected `{expected}`"))
-    }
-}
-
-fn consume_char(
-    chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
-    expected: char,
-) -> bool {
-    if matches!(chars.peek(), Some((_, character)) if *character == expected) {
-        chars.next();
-        true
-    } else {
-        false
-    }
 }
 
 /// Reads the literal opening at `start`, returning its parts and the index one
@@ -286,30 +202,6 @@ fn read_interpolation(query: &str, open: usize) -> Result<(String, usize), Strin
         index += 1;
     }
     Err("unterminated string interpolation".to_owned())
-}
-
-fn read_number_end(query: &str, start: usize) -> usize {
-    let mut end = start;
-    for (index, character) in query[start..].char_indices() {
-        if index == 0 || character.is_ascii_digit() || matches!(character, '.' | 'e' | 'E') {
-            end = start + index + character.len_utf8();
-        } else {
-            break;
-        }
-    }
-    end
-}
-
-fn read_ident_end(query: &str, start: usize) -> usize {
-    let mut end = start;
-    for (index, character) in query[start..].char_indices() {
-        if index == 0 || is_ident_continue(character) {
-            end = start + index + character.len_utf8();
-        } else {
-            break;
-        }
-    }
-    end
 }
 
 fn is_ident_start(character: char) -> bool {

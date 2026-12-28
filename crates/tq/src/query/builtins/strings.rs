@@ -5,54 +5,43 @@ use super::super::eval::{self, Env};
 use super::Builtin;
 
 pub(super) const BUILTINS: &[Builtin] = &[
-    Builtin::new("ascii_downcase", 0, call_ascii_downcase),
-    Builtin::new("ascii_upcase", 0, call_ascii_upcase),
+    Builtin::new("ascii_downcase", 0, |_, s, _| {
+        ascii_case(s, str::to_ascii_lowercase)
+    }),
+    Builtin::new("ascii_upcase", 0, |_, s, _| {
+        ascii_case(s, str::to_ascii_uppercase)
+    }),
     Builtin::new("endswith", 1, call_endswith),
     Builtin::new("explode", 0, call_explode),
     Builtin::new("implode", 0, call_implode),
-    Builtin::new("join", 1, eval::call_join),
-    Builtin::new("ltrimstr", 1, call_ltrimstr),
-    Builtin::new("rtrimstr", 1, call_rtrimstr),
-    Builtin::new("split", 1, eval::call_split),
+    Builtin::new("join", 1, eval::join),
+    Builtin::new("ltrimstr", 1, |a, v, e| trim_affix(a, v, e, true)),
+    Builtin::new("rtrimstr", 1, |a, v, e| trim_affix(a, v, e, false)),
+    Builtin::new("split", 1, eval::split),
     Builtin::new("startswith", 1, call_startswith),
     Builtin::new("trim", 0, call_trim).divergent("`trim/0` is not defined by jq 1.7.1"),
     Builtin::new("trimstr", 1, call_trimstr).divergent("`trimstr/1` is not defined by jq 1.7.1"),
 ];
 
-fn call_ascii_downcase(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
+fn ascii_case(input: &Value, convert: fn(&str) -> String) -> Result<Vec<Value>, String> {
     let Value::String(value) = input else {
         return Err("explode input must be a string".to_owned());
     };
-    Ok(vec![Value::String(value.to_ascii_lowercase())])
+    Ok(vec![Value::String(convert(value))])
 }
 
-fn call_ascii_upcase(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    let Value::String(value) = input else {
-        return Err("explode input must be a string".to_owned());
-    };
-    Ok(vec![Value::String(value.to_ascii_uppercase())])
-}
-
-fn call_ltrimstr(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
-    Ok(arguments[0]
+fn trim_affix(args: &[Expr], input: &Value, env: &Env, left: bool) -> Result<Vec<Value>, String> {
+    Ok(args[0]
         .eval(input, env)?
         .into_iter()
-        .map(|prefix| match (input, prefix) {
-            (Value::String(value), Value::String(prefix)) => {
-                Value::String(value.strip_prefix(&prefix).unwrap_or(value).to_owned())
-            }
-            _ => input.clone(),
-        })
-        .collect())
-}
-
-fn call_rtrimstr(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
-    Ok(arguments[0]
-        .eval(input, env)?
-        .into_iter()
-        .map(|suffix| match (input, suffix) {
-            (Value::String(value), Value::String(suffix)) => {
-                Value::String(value.strip_suffix(&suffix).unwrap_or(value).to_owned())
+        .map(|affix| match (input, affix) {
+            (Value::String(value), Value::String(affix)) => {
+                let stripped = if left {
+                    value.strip_prefix(&affix)
+                } else {
+                    value.strip_suffix(&affix)
+                };
+                Value::String(stripped.unwrap_or(value).to_owned())
             }
             _ => input.clone(),
         })
@@ -61,7 +50,7 @@ fn call_rtrimstr(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Val
 
 fn call_trimstr(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
     let (value, affix) = string_input_and_arg(arguments, input, env, "trimstr")?;
-    let value = value.strip_prefix(&affix).unwrap_or(&value);
+    let value = value.strip_prefix(&affix).unwrap_or(value);
     Ok(vec![Value::String(
         value.strip_suffix(&affix).unwrap_or(value).to_owned(),
     )])
@@ -119,18 +108,18 @@ fn call_implode(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String
     Ok(vec![Value::String(output)])
 }
 
-fn string_input_and_arg(
+fn string_input_and_arg<'a>(
     arguments: &[Expr],
-    input: &Value,
+    input: &'a Value,
     env: &Env,
     builtin: &str,
-) -> Result<(String, String), String> {
+) -> Result<(&'a str, String), String> {
     let Value::String(value) = input else {
         return Err(format!("{builtin} requires string inputs"));
     };
     let values = arguments[0].eval(input, env)?;
     match values.as_slice() {
-        [Value::String(argument)] => Ok((value.clone(), argument.clone())),
+        [Value::String(argument)] => Ok((value, argument.clone())),
         _ => Err(format!("{builtin} requires string inputs")),
     }
 }

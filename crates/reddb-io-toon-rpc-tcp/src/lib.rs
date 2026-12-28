@@ -5,15 +5,11 @@
 //! frame per non-empty response; a framing error closes the connection, since
 //! the stream has no point to resynchronize from.
 
-use std::io;
-use std::net::SocketAddr;
-
-use std::future::Future;
-
-use reddb_io_toon_rpc::{
-    serve_framed_with, serve_until, Dispatcher, FramedTransport, Limits, RpcError,
-};
-use tokio::net::{tcp, TcpListener, TcpStream, ToSocketAddrs};
+use reddb_io_toon_rpc::Shutdown;
+use reddb_io_toon_rpc::{serve_framed_with, Dispatcher, FramedTransport, Limits, RpcError};
+use tokio::net::{tcp, TcpStream, ToSocketAddrs};
+#[cfg(test)]
+use {std::net::SocketAddr, tokio::net::TcpListener};
 
 /// A client transport over one TCP connection.
 pub type TcpTransport = FramedTransport<tcp::OwnedReadHalf, tcp::OwnedWriteHalf>;
@@ -27,67 +23,26 @@ pub async fn connect_tcp(addr: impl ToSocketAddrs) -> Result<TcpTransport, RpcEr
     Ok(FramedTransport::new(reader, writer))
 }
 
-/// A TCP server bound to an address the caller chose.
-pub struct TcpServer {
-    listener: TcpListener,
-    dispatcher: Dispatcher,
-    limits: Limits,
+reddb_io_toon_rpc::define_rpc_server! {
+    /// A TCP server bound to an address the caller chose.
+    TcpServer(Dispatcher) {
+        new: std::convert::identity,
+        with_limits: |dispatcher, _| dispatcher,
+        /// Serve until `signal` resolves, then let open connections answer the
+        /// document in hand and close, within the shutdown grace period.
+        serve: serve_stream,
+    }
 }
 
-impl TcpServer {
-    pub async fn bind(addr: impl ToSocketAddrs, dispatcher: Dispatcher) -> io::Result<Self> {
-        Ok(Self::from_listener(
-            TcpListener::bind(addr).await?,
-            dispatcher,
-        ))
-    }
-
-    pub fn from_listener(listener: TcpListener, dispatcher: Dispatcher) -> Self {
-        Self {
-            listener,
-            dispatcher,
-            limits: Limits::default(),
-        }
-    }
-
-    pub fn with_limits(mut self, limits: Limits) -> Self {
-        self.limits = limits;
-        self
-    }
-
-    pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.listener.local_addr()
-    }
-
-    /// Serve until accepting fails.
-    pub async fn serve(self) -> io::Result<()> {
-        self.serve_with_shutdown(std::future::pending()).await
-    }
-
-    /// Serve until `signal` resolves, then let open connections answer the
-    /// document in hand and close, within the shutdown grace period.
-    pub async fn serve_with_shutdown(self, signal: impl Future<Output = ()>) -> io::Result<()> {
-        let limits = self.limits;
-        let dispatcher = self
-            .dispatcher
-            .with_max_batch_length(limits.max_batch_length);
-        let listener = self.listener;
-        serve_until(
-            limits.max_connections,
-            limits.shutdown_grace,
-            || async { listener.accept().await.map(|(stream, _)| stream) },
-            |stream: TcpStream, shutdown| {
-                let (dispatcher, limits) = (dispatcher.clone(), limits.clone());
-                async move {
-                    let (reader, writer) = stream.into_split();
-                    // A failed connection only ends itself.
-                    let _ = serve_framed_with(reader, writer, &dispatcher, &limits, shutdown).await;
-                }
-            },
-            signal,
-        )
-        .await
-    }
+async fn serve_stream(
+    stream: TcpStream,
+    dispatcher: Dispatcher,
+    limits: Limits,
+    shutdown: Shutdown,
+) {
+    let dispatcher = dispatcher.with_max_batch_length(limits.max_batch_length);
+    let (reader, writer) = stream.into_split();
+    let _ = serve_framed_with(reader, writer, &dispatcher, &limits, shutdown).await;
 }
 
 #[cfg(unix)]

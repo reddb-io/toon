@@ -6,7 +6,6 @@ pub const TOONRPC_VERSION: &str = "1.0";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {
-    #[serde(rename = "toonrpc")]
     pub toonrpc: String,
     pub method: String,
     #[serde(default, skip_serializing_if = "Params::is_absent")]
@@ -31,7 +30,6 @@ impl Request {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Notification {
-    #[serde(rename = "toonrpc")]
     pub toonrpc: String,
     pub method: String,
     #[serde(default, skip_serializing_if = "Params::is_absent")]
@@ -84,7 +82,6 @@ impl Call {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Response {
-    #[serde(rename = "toonrpc")]
     pub toonrpc: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
@@ -95,12 +92,9 @@ pub struct Response {
 
 impl<'de> Deserialize<'de> for Response {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        let mut object = value
-            .as_object()
-            .cloned()
-            .ok_or_else(|| serde::de::Error::custom("response must be an object"))?;
-
+        let Value::Object(mut object) = Value::deserialize(deserializer)? else {
+            return Err(serde::de::Error::custom("response must be an object"));
+        };
         match object.remove("toonrpc") {
             Some(Value::String(version)) if version == TOONRPC_VERSION => {}
             _ => return Err(serde::de::Error::custom("invalid toonrpc version")),
@@ -109,10 +103,7 @@ impl<'de> Deserialize<'de> for Response {
             .remove("id")
             .ok_or_else(|| serde::de::Error::missing_field("id"))?;
         let id = serde_json::from_value(id).map_err(serde::de::Error::custom)?;
-        let result = object.remove("result");
-        let error = object.remove("error");
-
-        match (result, error) {
+        match (object.remove("result"), object.remove("error")) {
             (Some(result), None) => Ok(Self::success(result, id)),
             (None, Some(error)) => {
                 let error = serde_json::from_value(error).map_err(serde::de::Error::custom)?;

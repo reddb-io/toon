@@ -20,20 +20,16 @@ export interface TcpTransportOptions {
 }
 export declare class TcpTransport implements DuplexTransport {
     readonly kind: "duplex";
-    private readonly options;
     private readonly documents;
-    private readonly decoder;
+    private readonly options;
     private socket;
-    private openPromise;
     private closePromise;
-    private failure;
     constructor(options: TcpTransportOptions);
     open(options?: TransportOperationOptions): Promise<void>;
-    send(document: Uint8Array, options?: TransportOperationOptions): Promise<void>;
     receive(options?: TransportOperationOptions): AsyncIterable<Uint8Array>;
+    send(document: Uint8Array, options?: TransportOperationOptions): Promise<void>;
     close(): Promise<void>;
     private connect;
-    private failWith;
 }
 export declare function createTcpTransport(options: TcpTransportOptions): TcpTransport;
 //# sourceMappingURL=tcp.d.ts.map

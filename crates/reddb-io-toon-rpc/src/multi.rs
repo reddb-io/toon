@@ -43,8 +43,9 @@
 //! ```
 
 use crate::error::{ErrorCode, RpcError};
-use crate::protocol::{Call, Message, Response};
-use crate::types::Id;
+#[cfg(test)]
+use crate::protocol::Message;
+use crate::protocol::{Call, Response};
 use crate::Dispatcher;
 use serde_json::{json, Value as JsonValue};
 
@@ -80,16 +81,11 @@ impl Protocol {
 /// is TOON-RPC.
 pub fn detect_protocol(raw: &[u8], content_type: Option<&str>) -> Protocol {
     if let Some(content_type) = content_type {
-        let media_type = content_type
-            .split(';')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
-        match media_type.as_str() {
-            "application/json" => return Protocol::JsonRpc,
-            "application/toon" => return Protocol::ToonRpc,
-            _ => {}
+        let media_type = content_type.split(';').next().unwrap_or_default().trim();
+        for protocol in [Protocol::JsonRpc, Protocol::ToonRpc] {
+            if media_type.eq_ignore_ascii_case(protocol.content_type()) {
+                return protocol;
+            }
         }
     }
 
@@ -109,7 +105,7 @@ pub fn detect_protocol(raw: &[u8], content_type: Option<&str>) -> Protocol {
 }
 
 fn has_jsonrpc_member(value: &JsonValue) -> bool {
-    let member = |value: &JsonValue| value.as_object().is_some_and(|o| o.contains_key("jsonrpc"));
+    let member = |value: &JsonValue| value.get("jsonrpc").is_some();
     match value {
         JsonValue::Array(entries) => entries.iter().any(member),
         value => member(value),
@@ -117,7 +113,7 @@ fn has_jsonrpc_member(value: &JsonValue) -> bool {
 }
 
 /// Multi-protocol dispatcher — single handler, two wire formats.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct MultiRpc {
     dispatcher: Dispatcher,
 }
@@ -130,11 +126,8 @@ impl MultiRpc {
     /// Detect the protocol of `raw` and dispatch, returning the wire-encoded
     /// response in the same format as the request.
     pub fn handle(&self, raw: &[u8], content_type: Option<&str>) -> Result<Vec<u8>, RpcError> {
-        let protocol = detect_protocol(raw, content_type);
-        match protocol {
-            Protocol::JsonRpc => self.handle_jsonrpc(raw),
-            Protocol::ToonRpc => self.handle_toonrpc(raw),
-        }
+        self.handle_with_protocol(raw, content_type)
+            .map(|(_, bytes)| bytes)
     }
 
     /// Handle a request, returning the detected protocol alongside the response
@@ -147,7 +140,7 @@ impl MultiRpc {
         let protocol = detect_protocol(raw, content_type);
         let bytes = match protocol {
             Protocol::JsonRpc => self.handle_jsonrpc(raw)?,
-            Protocol::ToonRpc => self.handle_toonrpc(raw)?,
+            Protocol::ToonRpc => self.dispatcher.dispatch(raw)?,
         };
         Ok((protocol, bytes))
     }
@@ -164,122 +157,56 @@ impl MultiRpc {
     // ── JSON-RPC path ─────────────────────────────────────────────────────
 
     fn handle_jsonrpc(&self, raw: &[u8]) -> Result<Vec<u8>, RpcError> {
-        let value: JsonValue = match serde_json::from_slice(raw) {
-            Ok(value) => value,
+        let (entries, batch) = match serde_json::from_slice(raw) {
+            Ok(JsonValue::Array(entries)) => (entries, true),
+            Ok(value) => (vec![value], false),
             Err(error) => {
-                return json_bytes(json_error_response(
-                    Id::Null,
-                    ErrorCode::ParseError.code(),
-                    &format!("Parse error: {error}"),
-                ));
+                return json_error(ErrorCode::ParseError, &format!("Parse error: {error}"))
             }
         };
-
-        // Batch or single?
-        let (entries, is_batch) = if value.is_array() {
-            (value.as_array().cloned().unwrap_or_default(), true)
-        } else {
-            (vec![value.clone()], false)
-        };
-
         if entries.is_empty() {
-            return json_bytes(json_error_response(
-                Id::Null,
-                ErrorCode::InvalidRequest.code(),
-                "Invalid Request: empty batch",
-            ));
+            return json_error(ErrorCode::InvalidRequest, "Invalid Request: empty batch");
         }
         if entries.len() > self.dispatcher.max_batch_length() {
-            return json_bytes(json_error_response(
-                Id::Null,
-                ErrorCode::InvalidRequest.code(),
+            return json_error(
+                ErrorCode::InvalidRequest,
                 "Invalid Request: batch too large",
-            ));
+            );
         }
 
-        let mut responses = Vec::with_capacity(entries.len());
-        for entry in entries {
-            if let Some(r) = self.dispatch_jsonrpc_entry(entry)? {
-                responses.push(r);
+        let mut responses = entries
+            .into_iter()
+            .filter_map(|entry| self.dispatch_jsonrpc_entry(entry));
+        if batch {
+            let responses: Vec<_> = responses.collect();
+            if !responses.is_empty() {
+                return json_bytes(JsonValue::Array(responses));
             }
+        } else if let Some(response) = responses.next() {
+            return json_bytes(response);
         }
-
-        if responses.is_empty() {
-            // All entries were notifications — JSON-RPC says nothing to return.
-            return Ok(vec![]);
-        }
-
-        // Echo the batch shape: array if the request was an array, otherwise a
-        // single object.
-        if is_batch {
-            json_bytes(JsonValue::Array(responses))
-        } else {
-            let obj = responses.into_iter().next().unwrap();
-            json_bytes(obj)
-        }
+        Ok(vec![])
     }
 
     /// Dispatch a single JSON-RPC entry through the TOON-RPC core, so both
     /// dialects validate envelopes, IDs and params identically. Returns `None`
     /// for a notification.
-    fn dispatch_jsonrpc_entry(&self, entry: JsonValue) -> Result<Option<JsonValue>, RpcError> {
+    fn dispatch_jsonrpc_entry(&self, entry: JsonValue) -> Option<JsonValue> {
         let call = match crate::serialization::validate_core_value(&entry) {
-            Ok(()) => crate::serialization::call_from_value(to_toon_entry(entry)),
+            Ok(()) => crate::serialization::decode_call(entry, "jsonrpc", JSONRPC_VERSION),
             Err(reason) => Call::Invalid(reason),
         };
-        let responses = self.dispatcher.dispatch_message(Message::Single(call))?;
-        Ok(responses.into_iter().next().map(json_response_from))
+        self.dispatcher.handle_call(call).map(json_response_from)
     }
-
-    // ── TOON-RPC path ──────────────────────────────────────────────────────
-
-    fn handle_toonrpc(&self, raw: &[u8]) -> Result<Vec<u8>, RpcError> {
-        self.dispatcher.dispatch(raw)
-    }
-}
-
-impl Default for MultiRpc {
-    fn default() -> Self {
-        Self::new(Dispatcher::new())
-    }
-}
-
-// ── helpers ────────────────────────────────────────────────────────────────
-
-/// Convert our typed `Id` back into a JSON value for the response.
-pub(crate) fn id_to_json(id: &Id) -> JsonValue {
-    match id {
-        Id::Null => JsonValue::Null,
-        Id::String(s) => JsonValue::String(s.clone()),
-        Id::Number(n) => JsonValue::Number(serde_json::Number::from(*n)),
-    }
-}
-
-/// Rename a JSON-RPC 2.0 envelope to TOON-RPC 1.0. Any other `jsonrpc`
-/// value is dropped, so the core refuses the entry as an Invalid Request.
-fn to_toon_entry(entry: JsonValue) -> JsonValue {
-    let JsonValue::Object(object) = entry else {
-        return entry;
-    };
-    let mut members = serde_json::Map::new();
-    if object.get("jsonrpc").and_then(JsonValue::as_str) == Some(JSONRPC_VERSION) {
-        members.insert("toonrpc".into(), JsonValue::from(crate::TOONRPC_VERSION));
-    }
-    for (key, value) in object {
-        if key != "jsonrpc" && key != "toonrpc" {
-            members.insert(key, value);
-        }
-    }
-    JsonValue::Object(members)
 }
 
 /// Build a JSON-RPC 2.0 error response object.
-pub(crate) fn json_error_response(id: Id, code: i32, message: &str) -> JsonValue {
-    json!({
+fn json_error(code: ErrorCode, message: &str) -> Result<Vec<u8>, RpcError> {
+    json_bytes(json!({
         "jsonrpc": JSONRPC_VERSION,
-        "error": { "code": code, "message": message },
-        "id": id_to_json(&id),
-    })
+        "error": { "code": code.code(), "message": message },
+        "id": null,
+    }))
 }
 
 fn json_bytes(value: JsonValue) -> Result<Vec<u8>, RpcError> {
@@ -287,34 +214,23 @@ fn json_bytes(value: JsonValue) -> Result<Vec<u8>, RpcError> {
 }
 
 /// Convert a typed `Response` (TOON-RPC) into a JSON-RPC 2.0 response object.
-pub(crate) fn json_response_from(resp: Response) -> JsonValue {
-    let mut obj = serde_json::Map::new();
-    obj.insert("jsonrpc".into(), JsonValue::String(JSONRPC_VERSION.into()));
-    obj.insert("id".into(), id_to_json(&resp.id));
-
+fn json_response_from(resp: Response) -> JsonValue {
+    let mut obj = json!({"jsonrpc": JSONRPC_VERSION, "id": resp.id});
     match (resp.result, resp.error) {
-        (Some(value), None) => {
-            obj.insert("result".into(), value);
-        }
+        (Some(value), None) => obj["result"] = value,
         (None, Some(error)) => {
-            let mut err = serde_json::Map::new();
-            err.insert("code".into(), JsonValue::Number(error.code.code().into()));
-            err.insert("message".into(), JsonValue::String(error.message.clone()));
+            let mut err = json!({"code": error.code.code(), "message": error.message});
             if let Some(data) = error.data {
-                err.insert("data".into(), data);
+                err["data"] = data;
             }
-            obj.insert("error".into(), JsonValue::Object(err));
+            obj["error"] = err;
         }
         _ => {
-            // Malformed response — emit a synthetic internal error
-            obj.insert(
-                "error".into(),
-                json!({"code": ErrorCode::InternalError.code(), "message": "invalid response"}),
-            );
+            obj["error"] =
+                json!({"code": ErrorCode::InternalError.code(), "message": "invalid response"})
         }
     }
-
-    JsonValue::Object(obj)
+    obj
 }
 
 // Lightweight re-export so transports only need one `use` statement.

@@ -1,5 +1,6 @@
 import { decode, encode } from '@reddb-io/toon';
 import { TOONRPC_VERSION, isUnicodeScalarString, snapshotCoreValue, snapshotErrorObject, snapshotRequestObject, snapshotResponse, } from './protocol.js';
+import { strictUtf8Decoder, utf8Encoder } from './internal.js';
 import { RpcError } from './rpc-error.js';
 import { DEFAULT_LIMITS } from './limits.js';
 export * from './protocol.js';
@@ -21,7 +22,7 @@ export class Server {
     async handle(raw) {
         let text;
         try {
-            text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+            text = strictUtf8Decoder.decode(raw);
         }
         catch {
             return encodeResponse(parseError('Input is not valid UTF-8'));
@@ -81,57 +82,37 @@ export class Server {
         const request = snapshotRequestObject(entry);
         if (!request)
             return invalidRequest('invalid envelope');
-        const notification = !Object.prototype.hasOwnProperty.call(request, 'id');
-        const id = notification ? undefined : request.id;
+        const id = Object.hasOwn(request, 'id') ? request.id : undefined;
         const handler = this.methods.get(request.method);
         if (!handler) {
-            if (notification)
-                return undefined;
-            return {
-                toonrpc: TOONRPC_VERSION,
-                error: { code: -32601, message: 'Method not found' },
-                id: id,
-            };
+            return id === undefined ? undefined : failure(-32601, 'Method not found', id);
         }
         try {
             const result = await handler(request.params, id);
-            if (notification)
+            if (id === undefined)
                 return undefined;
             const snapshot = snapshotCoreValue(result);
-            if (snapshot === undefined)
-                return internalError(id);
-            return { toonrpc: TOONRPC_VERSION, result: snapshot, id: id };
+            return snapshot === undefined ? internalError(id) : { toonrpc: TOONRPC_VERSION, result: snapshot, id };
         }
         catch (err) {
-            if (notification)
+            if (id === undefined)
                 return undefined;
             const error = snapshotHandlerError(err);
-            return error
-                ? { toonrpc: TOONRPC_VERSION, error, id: id }
-                : internalError(id);
+            return error ? { toonrpc: TOONRPC_VERSION, error, id } : internalError(id);
         }
     }
 }
+function failure(code, message, id = null) {
+    return { toonrpc: TOONRPC_VERSION, error: { code, message }, id };
+}
 function parseError(detail) {
-    return {
-        toonrpc: TOONRPC_VERSION,
-        error: { code: -32700, message: `Parse error: ${detail}` },
-        id: null,
-    };
+    return failure(-32700, `Parse error: ${detail}`);
 }
 function invalidRequest(detail) {
-    return {
-        toonrpc: TOONRPC_VERSION,
-        error: { code: -32600, message: `Invalid Request: ${detail}` },
-        id: null,
-    };
+    return failure(-32600, `Invalid Request: ${detail}`);
 }
 function internalError(id) {
-    return {
-        toonrpc: TOONRPC_VERSION,
-        error: { code: -32603, message: 'Internal error' },
-        id,
-    };
+    return failure(-32603, 'Internal error', id);
 }
 function snapshotHandlerError(value) {
     try {
@@ -193,11 +174,7 @@ function toonBatchProbe(response) {
     return [
         response,
         { toonrpc: TOONRPC_VERSION, result: { probe: 'success' }, id: '__preflight_success__' },
-        {
-            toonrpc: TOONRPC_VERSION,
-            error: { code: -32603, message: 'Internal error' },
-            id: '__preflight_error__',
-        },
+        internalError('__preflight_error__'),
     ];
 }
 function encodeToonBatch(responses) {
@@ -222,6 +199,6 @@ function encodeToonBatch(responses) {
     }
 }
 function encodeResponse(response) {
-    return new TextEncoder().encode(encode(response));
+    return utf8Encoder.encode(encode(response));
 }
 //# sourceMappingURL=index.js.map

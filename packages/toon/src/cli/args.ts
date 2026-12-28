@@ -23,31 +23,13 @@ export interface ParsedArgs {
   version: boolean
 }
 
-interface OptionDef {
-  name: keyof ParsedArgs
-  alias?: string
-  kind: 'boolean' | 'value'
-}
-
-const OPTIONS: readonly OptionDef[] = [
-  { name: 'output', alias: 'o', kind: 'value' },
-  { name: 'encode', alias: 'e', kind: 'boolean' },
-  { name: 'decode', alias: 'd', kind: 'boolean' },
-  { name: 'delimiter', kind: 'value' },
-  { name: 'indent', kind: 'value' },
-  { name: 'profile', kind: 'value' },
-  { name: 'strict', kind: 'boolean' },
-  { name: 'stats', kind: 'boolean' },
-  { name: 'check', kind: 'boolean' },
-  { name: 'verbose', kind: 'boolean' },
-  { name: 'help', alias: 'h', kind: 'boolean' },
-  { name: 'version', alias: 'v', kind: 'boolean' },
-]
-
-const BY_NAME = new Map(OPTIONS.map((option) => [option.name as string, option]))
-const BY_ALIAS = new Map(
-  OPTIONS.filter((option) => option.alias).map((option) => [option.alias, option]),
-)
+const ALIASES = new Map([
+  ['o', 'output'],
+  ['e', 'encode'],
+  ['d', 'decode'],
+  ['h', 'help'],
+  ['v', 'version'],
+])
 
 export const HELP_TEXT = `TOON CLI – Convert between JSON and TOON
 
@@ -103,9 +85,35 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
       continue
     }
 
-    index = token.startsWith('--')
-      ? readLongOption(token, argv, index, parsed, unknown)
-      : readShortCluster(token, argv, index, parsed, unknown)
+    if (token.startsWith('--')) {
+      const equals = token.indexOf('=')
+      const flag = equals === -1 ? token.slice(2) : token.slice(2, equals)
+      const inline = equals === -1 ? undefined : token.slice(equals + 1)
+      const negated = flag.startsWith('no-')
+      const name = negated ? flag.slice(3) : flag
+      if (name !== 'output' && !Object.hasOwn(parsed, name)) {
+        unknown.push(`--${flag}`)
+      } else if (typeof parsed[name] === 'boolean') {
+        parsed[name] = !negated && inline !== 'false' && inline !== '0'
+      } else {
+        parsed[name] = inline ?? argv[++index] ?? ''
+      }
+      continue
+    }
+
+    for (let position = 1; position < token.length; position++) {
+      const letter = token[position]
+      const name = ALIASES.get(letter)
+      if (!name) {
+        unknown.push(`-${letter}`)
+      } else if (name === 'output') {
+        const rest = token.slice(position + 1)
+        parsed.output = rest ? rest.replace(/^=/, '') : argv[++index] ?? ''
+        break
+      } else {
+        parsed[name] = true
+      }
+    }
   }
 
   if (positionals.length > 0) parsed.input = positionals[0]
@@ -116,77 +124,4 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
   }
 
   return parsed
-}
-
-/** Returns the index of the last argv token this option consumed. */
-function readLongOption(
-  token: string,
-  argv: readonly string[],
-  index: number,
-  parsed: ParsedArgs,
-  unknown: string[],
-): number {
-  const equals = token.indexOf('=')
-  const name = equals === -1 ? token.slice(2) : token.slice(2, equals)
-  const inlineValue = equals === -1 ? undefined : token.slice(equals + 1)
-
-  const negated = !BY_NAME.has(name) && name.startsWith('no-')
-  const option = BY_NAME.get(negated ? name.slice(3) : name)
-
-  if (!option) {
-    unknown.push(`--${name}`)
-    return index
-  }
-
-  if (option.kind === 'boolean') {
-    assign(parsed, option.name, !negated && inlineValue !== 'false' && inlineValue !== '0')
-    return index
-  }
-
-  if (inlineValue !== undefined) {
-    assign(parsed, option.name, inlineValue)
-    return index
-  }
-
-  assign(parsed, option.name, index + 1 < argv.length ? argv[index + 1] : '')
-  return index + 1 < argv.length ? index + 1 : index
-}
-
-/** Reads `-e`, `-o value`, `-ovalue`, and clusters such as `-ed`. */
-function readShortCluster(
-  token: string,
-  argv: readonly string[],
-  index: number,
-  parsed: ParsedArgs,
-  unknown: string[],
-): number {
-  const cluster = token.slice(1)
-
-  for (let position = 0; position < cluster.length; position++) {
-    const letter = cluster[position]
-    const option = BY_ALIAS.get(letter)
-
-    if (!option) {
-      unknown.push(`-${letter}`)
-      continue
-    }
-    if (option.kind === 'boolean') {
-      assign(parsed, option.name, true)
-      continue
-    }
-
-    const rest = cluster.slice(position + 1)
-    if (rest !== '') {
-      assign(parsed, option.name, rest.startsWith('=') ? rest.slice(1) : rest)
-      return index
-    }
-    assign(parsed, option.name, index + 1 < argv.length ? argv[index + 1] : '')
-    return index + 1 < argv.length ? index + 1 : index
-  }
-
-  return index
-}
-
-function assign(parsed: ParsedArgs, name: keyof ParsedArgs, value: string | boolean): void {
-  ;(parsed as unknown as Record<string, unknown>)[name] = value
 }

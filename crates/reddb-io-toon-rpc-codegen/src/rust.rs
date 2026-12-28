@@ -98,12 +98,7 @@ pub fn generate(service: &Service) -> String {
 }
 
 fn register_method(out: &mut String, snake: &str, method: &Method) {
-    let names = method
-        .params
-        .iter()
-        .map(|field| format!("{:?}", field.name))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let names = method.join_params(|field| format!("{:?}", field.name));
     let _ = write!(
         out,
         "    let service_for_{0} = service.clone();\n\
@@ -116,12 +111,7 @@ fn register_method(out: &mut String, snake: &str, method: &Method) {
     for field in &method.params {
         let _ = writeln!(out, "            {}: {},", field.name, rust_type(&field.ty));
     }
-    let arguments = method
-        .params
-        .iter()
-        .map(|field| format!("args.{}", field.name))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let arguments = method.join_params(|field| format!("args.{}", field.name));
     let _ = write!(
         out,
         "        }}\n\

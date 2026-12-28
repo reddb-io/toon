@@ -11,8 +11,7 @@
  * cannot send headers, and cannot abort deterministically.
  */
 import { TOON_RPC_CONTENT_TYPE } from './http.js';
-import { DocumentQueue, abortError, asTransportError, raceSignal } from './internal.js';
-import { resolveLimits } from './limits.js';
+import { TransportQueue, abortError, asTransportError } from './internal.js';
 export class SseTransportError extends Error {
     status;
     constructor(status, statusText) {
@@ -23,36 +22,30 @@ export class SseTransportError extends Error {
 }
 export class SseTransport {
     kind = 'duplex';
+    documents;
     url;
     postUrl;
     headers;
     fetchImpl;
-    documents;
-    maxEventBytes;
     lifetime = new AbortController();
-    openPromise;
     pumpPromise;
     closed = false;
-    failure;
     constructor(options) {
+        this.documents = new TransportQueue(options.limits);
         this.url = String(options.url);
         this.postUrl = String(options.postUrl ?? options.url);
         this.headers = { ...options.headers };
         this.fetchImpl = options.fetch ?? fetch;
-        const limits = resolveLimits(options.limits);
-        this.documents = new DocumentQueue(limits.maxQueuedDocuments);
-        this.maxEventBytes = limits.maxFrameBytes;
     }
     open(options) {
-        this.openPromise ??= raceSignal(this.connect(), options?.signal);
-        return this.openPromise;
+        return this.documents.open(() => this.connect(), options);
+    }
+    receive(options) {
+        return this.documents.iterate(options);
     }
     async send(document, options) {
         await this.open(options);
-        if (options?.signal?.aborted || this.lifetime.signal.aborted)
-            throw abortError();
-        if (this.failure)
-            throw this.failure;
+        this.documents.checkSend(options, this.lifetime.signal);
         const response = await this.fetchImpl(this.postUrl, {
             method: 'POST',
             body: document,
@@ -63,9 +56,6 @@ export class SseTransport {
         if (!response.ok) {
             throw new SseTransportError(response.status, response.statusText ?? '');
         }
-    }
-    receive(options) {
-        return this.documents.iterate(options);
     }
     async close() {
         if (this.closed)
@@ -93,7 +83,7 @@ export class SseTransport {
         const reader = body.getReader();
         const parser = new SseEventParser((data) => {
             this.documents.push(new TextEncoder().encode(data));
-        }, this.maxEventBytes);
+        }, this.documents.limits.maxFrameBytes);
         try {
             for (;;) {
                 const { done, value } = await reader.read();
@@ -109,8 +99,7 @@ export class SseTransport {
                 this.documents.end();
                 return;
             }
-            this.failure ??= asTransportError(error);
-            this.documents.fail(this.failure);
+            this.documents.failWith(asTransportError(error));
         }
     }
 }
@@ -124,7 +113,6 @@ class SseEventParser {
     decoder = new TextDecoder('utf-8');
     buffer = '';
     dataLines = [];
-    hasData = false;
     pendingLength = 0;
     constructor(onEvent, maxEventBytes) {
         this.onEvent = onEvent;
@@ -150,24 +138,18 @@ class SseEventParser {
     }
     processLine(line) {
         if (line === '') {
-            if (this.hasData)
+            if (this.dataLines.length)
                 this.onEvent(this.dataLines.join('\n'));
             this.dataLines = [];
-            this.hasData = false;
             this.pendingLength = 0;
             return;
         }
-        if (line.startsWith(':'))
+        if (line !== 'data' && !line.startsWith('data:'))
             return;
-        const colon = line.indexOf(':');
-        const field = colon === -1 ? line : line.slice(0, colon);
-        if (field !== 'data')
-            return;
-        let value = colon === -1 ? '' : line.slice(colon + 1);
+        let value = line.slice(5);
         if (value.startsWith(' '))
             value = value.slice(1);
         this.dataLines.push(value);
-        this.hasData = true;
         this.pendingLength += value.length + 1;
         if (this.pendingLength > this.maxEventBytes) {
             throw new Error('TOON-RPC SSE event exceeds the size limit');

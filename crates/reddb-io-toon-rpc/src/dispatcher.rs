@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::error::{Error, ErrorCode, RpcError};
-use crate::protocol::{Call, Message, Notification, Response};
+use crate::protocol::{Call, Message, Response};
 use crate::types::{Id, Params, Value};
 
 type Handler = dyn Fn(Params, Id) -> Result<Value, RpcError> + Send + Sync;
@@ -68,78 +68,49 @@ impl Dispatcher {
     }
 
     fn handle_message(&self, msg: Message) -> (Vec<Response>, bool) {
-        match msg {
-            Message::Single(Call::Request(req)) => (vec![self.handle_request(req)], false),
-            Message::Single(Call::Notification(notif)) => {
-                self.handle_notification(notif);
-                (vec![], false)
+        let invalid = || protocol_error(ErrorCode::InvalidRequest);
+        let responses = match msg {
+            Message::Single(call) => return (self.handle_call(call).into_iter().collect(), false),
+            Message::Batch(calls) if calls.is_empty() => return (vec![invalid()], false),
+            Message::Batch(calls) if calls.len() <= self.max_batch_length => calls
+                .into_iter()
+                .filter_map(|call| self.handle_call(call))
+                .collect(),
+            Message::BatchResponse(responses) if responses.len() <= self.max_batch_length => {
+                responses.into_iter().map(|_| invalid()).collect()
             }
-            Message::Single(Call::Invalid(_)) | Message::Invalid(_) => {
-                (vec![protocol_error(ErrorCode::InvalidRequest)], false)
+            Message::Batch(_) | Message::BatchResponse(_) => {
+                return (vec![batch_too_large()], false)
             }
-            Message::Batch(calls) if calls.is_empty() => {
-                (vec![protocol_error(ErrorCode::InvalidRequest)], false)
-            }
-            Message::Batch(calls) if calls.len() > self.max_batch_length => {
-                (vec![batch_too_large()], false)
-            }
-            Message::Batch(calls) => {
-                let mut responses = vec![];
-                for call in calls {
-                    match call {
-                        Call::Request(req) => {
-                            responses.push(self.handle_request(req));
-                        }
-                        Call::Notification(notif) => {
-                            self.handle_notification(notif);
-                        }
-                        Call::Invalid(_) => {
-                            responses.push(protocol_error(ErrorCode::InvalidRequest));
-                        }
-                    }
-                }
-                (responses, true)
-            }
-            Message::SingleResponse(_) => (vec![protocol_error(ErrorCode::InvalidRequest)], false),
-            Message::BatchResponse(responses) if responses.len() > self.max_batch_length => {
-                (vec![batch_too_large()], false)
-            }
-            Message::BatchResponse(responses) => (
-                responses
-                    .into_iter()
-                    .map(|_| protocol_error(ErrorCode::InvalidRequest))
-                    .collect(),
-                true,
-            ),
-        }
+            Message::SingleResponse(_) | Message::Invalid(_) => return (vec![invalid()], false),
+        };
+        (responses, true)
     }
 
-    fn handle_request(&self, req: crate::protocol::Request) -> Response {
-        let handler = match self.methods.get(&req.method) {
-            Some(h) => h,
-            None => {
-                return Response::error(Error::new(ErrorCode::MethodNotFound), req.id);
+    pub(crate) fn handle_call(&self, call: Call) -> Option<Response> {
+        let req = match call {
+            Call::Request(req) => req,
+            Call::Invalid(_) => return Some(protocol_error(ErrorCode::InvalidRequest)),
+            Call::Notification(notification) => {
+                if let Some(handler) = self.methods.get(&notification.method) {
+                    let _ = handler(notification.params, Id::Null);
+                }
+                return None;
             }
         };
-
-        match handler(req.params, req.id.clone()) {
+        let Some(handler) = self.methods.get(&req.method) else {
+            return Some(Response::error(
+                Error::new(ErrorCode::MethodNotFound),
+                req.id,
+            ));
+        };
+        Some(match handler(req.params, req.id.clone()) {
             Ok(result) if crate::serialization::validate_core_value(&result).is_ok() => {
                 Response::success(result, req.id)
             }
             Ok(_) => Response::error(Error::new(ErrorCode::InternalError), req.id),
             Err(error) => Response::error(error_from_handler(error), req.id),
-        }
-    }
-
-    fn handle_notification(&self, notification: Notification) {
-        let Some(handler) = self.methods.get(&notification.method) else {
-            return;
-        };
-
-        // Notifications execute like requests, but neither success nor failure
-        // produces a response. `Id::Null` is the handler-level placeholder for
-        // the absent wire id; notification-ness itself lives in `Call`.
-        let _ = handler(notification.params, Id::Null);
+        })
     }
 }
 
@@ -165,15 +136,7 @@ fn error_from_handler(error: RpcError) -> Error {
             Error::with_message(ErrorCode::Other(code), message)
         }
         RpcError::ResponseError(error) if handler_response_error_is_valid(&error) => error,
-        RpcError::ParseError(_)
-        | RpcError::InvalidRequest(_)
-        | RpcError::MethodNotFound(_)
-        | RpcError::InternalError(_)
-        | RpcError::ServerError(_, _)
-        | RpcError::ApplicationError(_, _)
-        | RpcError::ResponseError(_)
-        | RpcError::TransportError(_)
-        | RpcError::SerializationError(_) => Error::new(ErrorCode::InternalError),
+        _ => Error::new(ErrorCode::InternalError),
     }
 }
 
@@ -217,19 +180,12 @@ fn preflight_batch_entry(response: Response) -> Response {
     }
 }
 
-fn replace_with_internal_error(mut response: Response) -> Response {
-    let id = response.id.clone();
-    if let Some(result) = response.result.take() {
-        drop_value_iteratively(result);
-    }
-    if let Some(data) = response.error.as_mut().and_then(|error| error.data.take()) {
-        drop_value_iteratively(data);
-    }
-    Response::error(Error::new(ErrorCode::InternalError), id)
-}
-
-fn drop_value_iteratively(value: Value) {
-    let mut pending = vec![value];
+fn replace_with_internal_error(response: Response) -> Response {
+    let mut pending: Vec<_> = response
+        .result
+        .into_iter()
+        .chain(response.error.and_then(|e| e.data))
+        .collect();
     while let Some(mut value) = pending.pop() {
         match &mut value {
             Value::Array(values) => pending.append(values),
@@ -239,6 +195,7 @@ fn drop_value_iteratively(value: Value) {
             _ => {}
         }
     }
+    Response::error(Error::new(ErrorCode::InternalError), response.id)
 }
 
 impl Default for Dispatcher {

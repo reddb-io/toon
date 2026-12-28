@@ -1105,3 +1105,66 @@ fn reports_the_remaining_evaluator_and_parser_errors() {
         );
     }
 }
+
+#[test]
+fn preserves_generator_short_circuiting_and_partial_results() {
+    for (filter, expected) in [
+        ("[(false,true) and (true,false)]", "[false,true,false]"),
+        ("[(true,false) or (true,false)]", "[true,true,false]"),
+        ("[false and error(1),true or error(2)]", "[false,true]"),
+        ("[try ((1,2,error(3)) | (.,error(4))) catch .]", "[1,4]"),
+        (
+            "[try (if (false,true,error(3)) then error(8) else 5 end) catch .]",
+            "[5,8]",
+        ),
+        ("[1+2*3,9-3-2,1+2*3==7 and 0<1]", "[7,4,true]"),
+    ] {
+        let result = run_tq(&["-n", "-o", "json", "-c", filter], "");
+        assert!(result.status.success(), "{filter}: {:?}", result.stderr);
+        assert_eq!(
+            String::from_utf8(result.stdout).unwrap().trim(),
+            expected,
+            "{filter}"
+        );
+    }
+}
+
+#[test]
+fn decodes_unpadded_base64_and_distinguishes_invalid_input() {
+    let output = run_tq(
+        &["-p", "json", "-o", "json", "-c", "map(@base64d)"],
+        r#"["YQ", "YR", "YQ=ignored", "YWI", "/w"]"#,
+    );
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        "[\"a\",\"a\",\"a\",\"ab\",\"\u{fffd}\"]"
+    );
+    assert_error(
+        &["-p", "json", "@base64d"],
+        r#""A""#,
+        "trailing base64 byte found",
+    );
+    assert_error(
+        &["-p", "json", "@base64d"],
+        r#""%""#,
+        "is not valid base64 data",
+    );
+}
+
+#[test]
+fn object_entries_canonicalize_rounded_numbers_before_indexing() {
+    let result = run_tq(
+        &[
+            "-p",
+            "json",
+            "-o",
+            "json",
+            "-c",
+            "to_entries | map(.value) | index(1)",
+        ],
+        r#"{"x":1.00000000000000001}"#,
+    );
+    assert!(result.status.success());
+    assert_eq!(result.stdout, b"0\n");
+}

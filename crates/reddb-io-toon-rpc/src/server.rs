@@ -127,6 +127,75 @@ where
     result
 }
 
+#[doc(hidden)]
+#[macro_export]
+macro_rules! define_rpc_server {
+    (
+        $(#[$server_doc:meta])* $name:ident($service:ty) {
+            new: $new:path,
+            $(#[$limit_doc:meta])* with_limits: $configure:expr,
+            $(#[$serve_doc:meta])* serve: $serve:path,
+            $(on_shutdown: $close:path,)?
+        }
+    ) => {
+        $(#[$server_doc])*
+        pub struct $name {
+            listener: tokio::net::TcpListener,
+            service: $service,
+            limits: $crate::Limits,
+        }
+
+        impl $name {
+            pub async fn bind(
+                addr: impl tokio::net::ToSocketAddrs,
+                dispatcher: $crate::Dispatcher,
+            ) -> std::io::Result<Self> {
+                let listener = tokio::net::TcpListener::bind(addr).await?;
+                Ok(Self::from_listener(listener, $new(dispatcher)))
+            }
+
+            pub fn from_listener(listener: tokio::net::TcpListener, service: $service) -> Self {
+                Self { listener, service, limits: $crate::Limits::default() }
+            }
+
+            $(#[$limit_doc])*
+            pub fn with_limits(mut self, limits: $crate::Limits) -> Self {
+                self.service = ($configure)(self.service, &limits);
+                self.limits = limits;
+                self
+            }
+
+            pub fn local_addr(&self) -> std::io::Result<std::net::SocketAddr> {
+                self.listener.local_addr()
+            }
+
+            /// Serve until accepting fails.
+            pub async fn serve(self) -> std::io::Result<()> {
+                self.serve_with_shutdown(std::future::pending()).await
+            }
+
+            $(#[$serve_doc])*
+            pub async fn serve_with_shutdown(
+                self,
+                signal: impl std::future::Future<Output = ()>,
+            ) -> std::io::Result<()> {
+                let Self { listener, service, limits } = self;
+                $(let signal = async {
+                    signal.await;
+                    $close(&service);
+                };)?
+                $crate::serve_until(
+                    limits.max_connections,
+                    limits.shutdown_grace,
+                    || async { listener.accept().await.map(|(stream, _)| stream) },
+                    |stream, shutdown| $serve(stream, service.clone(), limits.clone(), shutdown),
+                    signal,
+                ).await
+            }
+        }
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

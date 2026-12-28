@@ -71,7 +71,7 @@ function encodeValue(value: any, options: ResolvedOptions): string[] {
   const fields = keyedFields(value, options)
   return fields === undefined
     ? encodeObject(value, 0, options)
-    : encodeKeyed(undefined, value, fields, 0, options)
+    : encodeTable(undefined, value, fields, 0, options)
 }
 
 const BYTE_ORDER_MARK = '\uFEFF'
@@ -93,35 +93,42 @@ function encodeObject(value: Record<string, any>, depth: number, options: Resolv
   return Object.entries(value).flatMap(([key, nested]) => encodeField(key, nested, depth, options))
 }
 
-function encodeField(key: string, value: any, depth: number, options: ResolvedOptions): string[] {
-  const prefix = indentation(depth, options) + canonicalKey(key)
+function encodeField(
+  key: string, value: any, depth: number, options: ResolvedOptions, listHead = false,
+): string[] {
+  if (Array.isArray(value)) return encodeArray(key, value, depth, options, listHead)
+  const prefix = indentation(depth, options) + (listHead ? '- ' : '') + canonicalKey(key)
   if (isPrimitive(value)) return [`${prefix}: ${primitiveText(value, options.delimiter)}`]
-  if (Array.isArray(value)) return encodeArray(key, value, depth, options)
 
   const fields = keyedFields(value, options)
-  if (fields !== undefined) return encodeKeyed(key, value, fields, depth, options)
+  if (fields !== undefined) return encodeTable(key, value, fields, depth, options, listHead)
   const lines = [`${prefix}:`]
-  if (Object.keys(value).length > 0) lines.push(...encodeObject(value, depth + 1, options))
+  const childDepth = depth + (listHead ? 2 : 1)
+  if (Object.keys(value).length > 0) lines.push(...encodeObject(value, childDepth, options))
   return lines
 }
 
-function encodeKeyed(
+function encodeTable(
   key: string | undefined,
-  value: Record<string, any>,
+  value: Record<string, any> | any[],
   fields: FieldNode[],
   depth: number,
   options: ResolvedOptions,
+  listHead = false,
 ): string[] {
   checkDepth(depth, options)
-  const entries = Object.entries(value)
   checkFieldDepth(fields, depth + 1, options)
-  const lines = [
-    indentation(depth, options) + header(key, entries.length, fields, options.delimiter, true),
-  ]
-  for (const [entryKey, entryValue] of entries) {
-    const row = encodeTabularRow(entryValue, fields, depth + 2, options)
-    lines.push(indentation(depth + 1, options) + canonicalKey(entryKey) + ': ' + row.cells)
-    lines.push(...row.children)
+  const keyed = !Array.isArray(value)
+  const rows = keyed ? Object.entries(value) : value
+  const prefix = indentation(depth, options) + (listHead ? '- ' : '')
+  const rowDepth = depth + (listHead ? 2 : 1)
+  const rowIndent = indentation(rowDepth, options)
+  const lines = [prefix + header(key, rows.length, fields, options.delimiter, keyed)]
+  for (const row of rows) {
+    const label = keyed ? canonicalKey(row[0]) + ': ' : ''
+    const encoded = encodeTabularRow(keyed ? row[1] : row, fields, rowDepth + 1, options)
+    lines.push(rowIndent + label + encoded.cells)
+    lines.push(...encoded.children)
   }
   return lines
 }
@@ -131,37 +138,24 @@ function encodeArray(
   value: any[],
   depth: number,
   options: ResolvedOptions,
+  listHead = false,
 ): string[] {
   checkDepth(depth, options)
-  const prefix = indentation(depth, options)
+  const prefix = indentation(depth, options) + (listHead ? '- ' : '')
   if (value.length === 0) return [key === undefined ? `${prefix}[]` : `${prefix}${canonicalKey(key)}: []`]
   if (value.every(isPrimitive)) {
     return [
       prefix + header(key, value.length, undefined, options.delimiter) + ' ' + encodeCells(value, options.delimiter),
     ]
   }
-  const fields = tabularFields(value, options)
-  if (fields !== undefined) return encodeTabular(key, value, fields, depth, options)
+  if (!listHead || value.every(isPlainObject)) {
+    const fields = tabularFields(value, options)
+    if (fields !== undefined) return encodeTable(key, value, fields, depth, options, listHead)
+  }
 
   const lines = [prefix + header(key, value.length, undefined, options.delimiter)]
-  for (const item of value) lines.push(...encodeListItem(item, depth + 1, options))
-  return lines
-}
-
-function encodeTabular(
-  key: string | undefined,
-  rows: any[],
-  fields: FieldNode[],
-  depth: number,
-  options: ResolvedOptions,
-): string[] {
-  checkFieldDepth(fields, depth + 1, options)
-  const lines = [indentation(depth, options) + header(key, rows.length, fields, options.delimiter)]
-  for (const row of rows) {
-    const encoded = encodeTabularRow(row, fields, depth + 2, options)
-    lines.push(indentation(depth + 1, options) + encoded.cells)
-    lines.push(...encoded.children)
-  }
+  const itemDepth = depth + (listHead ? 2 : 1)
+  for (const item of value) lines.push(...encodeListItem(item, itemDepth, options))
   return lines
 }
 
@@ -170,106 +164,24 @@ function encodeListItem(value: any, depth: number, options: ResolvedOptions): st
   const prefix = indentation(depth, options) + '-'
   if (isPrimitive(value)) return [`${prefix} ${primitiveText(value, options.delimiter)}`]
   if (Array.isArray(value)) {
-    if (value.length === 0) return [`${prefix} ${header(undefined, 0, undefined, options.delimiter)}`]
-    if (value.every(isPrimitive)) {
-      return [`${prefix} ${header(undefined, value.length, undefined, options.delimiter)} ${encodeCells(value, options.delimiter)}`]
-    }
-    const lines = [`${prefix} ${header(undefined, value.length, undefined, options.delimiter)}`]
+    const first = `${prefix} ${header(undefined, value.length, undefined, options.delimiter)}`
+    if (value.length === 0) return [first]
+    if (value.every(isPrimitive)) return [`${first} ${encodeCells(value, options.delimiter)}`]
+    const lines = [first]
     for (const item of value) lines.push(...encodeListItem(item, depth + 1, options))
     return lines
   }
-  return encodeObjectListItem(value, depth, options)
-}
 
-function encodeObjectListItem(
-  value: Record<string, any>,
-  depth: number,
-  options: ResolvedOptions,
-): string[] {
-  checkDepth(depth, options)
   const entries = Object.entries(value)
-  if (entries.length === 0) return [indentation(depth, options) + '-']
-
-  const [[firstKey, firstValue], ...rest] = entries
-  const special = encodeFirstContainer(firstKey, firstValue, depth, options)
-  let lines: string[]
-  if (special !== undefined) {
-    lines = special
-  } else if (isPrimitive(firstValue)) {
-    lines = [
-      indentation(depth, options) +
-        '- ' +
-        canonicalKey(firstKey) +
-        ': ' +
-        primitiveText(firstValue, options.delimiter),
-    ]
-  } else if (Array.isArray(firstValue)) {
-    if (firstValue.length === 0) {
-      lines = [indentation(depth, options) + '- ' + canonicalKey(firstKey) + ': []']
-    } else {
-      lines = [
-        indentation(depth, options) +
-          '- ' +
-          header(firstKey, firstValue.length, undefined, options.delimiter),
-      ]
-      for (const item of firstValue) lines.push(...encodeListItem(item, depth + 2, options))
-    }
-  } else {
-    lines = [indentation(depth, options) + '- ' + canonicalKey(firstKey) + ':']
-    if (Object.keys(firstValue).length > 0) lines.push(...encodeObject(firstValue, depth + 2, options))
+  if (entries.length === 0) return [prefix]
+  const [firstKey, firstValue] = entries[0]
+  const lines = encodeField(firstKey, firstValue, depth, options, true)
+  if (entries.length > 1) checkDepth(depth + 1, options)
+  for (let i = 1; i < entries.length; i++) {
+    const [key, child] = entries[i]
+    lines.push(...encodeField(key, child, depth + 1, options))
   }
-
-  if (rest.length > 0) lines.push(...encodeObject(Object.fromEntries(rest), depth + 1, options))
   return lines
-}
-
-function encodeFirstContainer(
-  key: string,
-  value: any,
-  depth: number,
-  options: ResolvedOptions,
-): string[] | undefined {
-  if (Array.isArray(value) && value.length > 0 && value.every(isPrimitive)) {
-    return [
-      indentation(depth, options) +
-        '- ' +
-        header(key, value.length, undefined, options.delimiter) +
-        ' ' +
-        encodeCells(value, options.delimiter),
-    ]
-  }
-  if (Array.isArray(value) && value.every(isPlainObject)) {
-    const fields = tabularFields(value, options)
-    if (fields !== undefined) {
-      checkFieldDepth(fields, depth + 1, options)
-      const lines = [
-        indentation(depth, options) + '- ' + header(key, value.length, fields, options.delimiter),
-      ]
-      for (const row of value) {
-        const encoded = encodeTabularRow(row, fields, depth + 3, options)
-        lines.push(indentation(depth + 2, options) + encoded.cells)
-        lines.push(...encoded.children)
-      }
-      return lines
-    }
-  }
-  if (isPlainObject(value)) {
-    const fields = keyedFields(value, options)
-    if (fields !== undefined) {
-      checkFieldDepth(fields, depth + 1, options)
-      const entries = Object.entries(value)
-      const lines = [
-        indentation(depth, options) + '- ' + header(key, entries.length, fields, options.delimiter, true),
-      ]
-      for (const [entryKey, entryValue] of entries) {
-        const encoded = encodeTabularRow(entryValue, fields, depth + 3, options)
-        lines.push(indentation(depth + 2, options) + canonicalKey(entryKey) + ': ' + encoded.cells)
-        lines.push(...encoded.children)
-      }
-      return lines
-    }
-  }
-  return undefined
 }
 
 function header(

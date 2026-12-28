@@ -129,6 +129,36 @@ test('abort, timeout, send failure, and invalid input remove pending calls', asy
   await client.close();
 });
 
+test('closing settles start even if a transport intercepts abort', { timeout: 2000 }, async () => {
+  const client = new Client({
+    kind: 'request-response',
+    open({ signal }) {
+      signal.addEventListener('abort', (event) => event.stopImmediatePropagation());
+      return new Promise(() => {});
+    },
+    request: async () => undefined,
+    close: async () => {},
+  });
+  const opening = client.start();
+  await client.close();
+  await assert.rejects(opening, ClientClosedError);
+});
+
+test('a rejected open keeps its original error when close follows immediately', async () => {
+  const failure = new Error('opening failure');
+  const client = new Client({
+    kind: 'request-response',
+    open: () => Promise.reject(failure),
+    request: async () => undefined,
+    close: async () => {},
+  });
+  const opening = client.start();
+  const closing = client.close();
+  await assert.rejects(opening, (error) => error === failure);
+  await closing;
+  assert.equal(client.status, 'closed');
+});
+
 test('open failure, receive failure, completion, and explicit close reject all calls', async () => {
   const openFailure = new FakeDuplexTransport();
   openFailure.openError = new Error('open failed');

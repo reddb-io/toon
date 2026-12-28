@@ -45,22 +45,10 @@ export interface ErrorObject {
   data?: CoreValue;
 }
 
-interface ValueTask {
-  kind: 'value';
-  value: unknown;
-  assign: (value: CoreValue) => void;
-}
-
-interface LeaveTask {
-  kind: 'leave';
-  value: object;
-}
-
-type SnapshotTask = ValueTask | LeaveTask;
-
-interface SnapshotBudget {
-  remaining: number;
-}
+type SnapshotTask =
+  | { kind: 'root'; value: unknown }
+  | { kind: 'value'; value: unknown; target: CoreObject | CoreValue[]; key: string | number }
+  | { kind: 'leave'; value: object };
 
 const arrayIsArray = Array.isArray;
 const defineProperty = Object.defineProperty;
@@ -82,92 +70,61 @@ function isCoreNumber(value: number): boolean {
   return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value));
 }
 
-function hasPrimordialObjectKeys(prototype: object): boolean {
+function isPlainContainer(value: object, array: boolean): boolean {
+  let prototype = getPrototypeOf(value);
+  if (array) {
+    if (!arrayIsArray(prototype)) return false;
+    prototype = getPrototypeOf(prototype);
+  }
+  if (prototype === null) return !array;
+  if (getPrototypeOf(prototype) !== null) return false;
   const keys = ownKeys(prototype);
-  return (
-    keys.length === objectPrototypeKeys.length &&
-    objectPrototypeKeys.every((expected) => keys.some((key) => key === expected))
-  );
+  return keys.length === objectPrototypeKeys.length &&
+    objectPrototypeKeys.every((key, i) => keys[i] === key || keys.includes(key));
 }
 
-function isIntrinsicObjectPrototype(prototype: object): boolean {
-  return getPrototypeOf(prototype) === null && hasPrimordialObjectKeys(prototype);
-}
-
-function isPlainArray(value: object): boolean {
-  const prototype = getPrototypeOf(value);
-  if (!arrayIsArray(prototype)) return false;
-  const objectPrototype = getPrototypeOf(prototype);
-  return objectPrototype !== null && isIntrinsicObjectPrototype(objectPrototype);
-}
-
-function isPlainObject(value: object): boolean {
-  const prototype = getPrototypeOf(value);
-  if (prototype === null) return true;
-  return isIntrinsicObjectPrototype(prototype);
-}
-
-function define(target: CoreObject | CoreValue[], key: string | number, value: CoreValue): void {
-  defineProperty(target, key, {
-    value,
-    enumerable: true,
-    configurable: true,
-    writable: true,
-  });
-}
-
-function reserveExpansion(budget: SnapshotBudget): boolean {
-  if (budget.remaining === 0) return false;
-  budget.remaining -= 1;
-  return true;
-}
-
-function inspectArray(
-  source: object,
-  budget: SnapshotBudget
-): { target: CoreValue[]; children: Array<[number, unknown]> } | undefined {
-  if (!isPlainArray(source)) return undefined;
-  // A single ownKeys trap is atomic; budgeting can only bound work after it returns.
-  const keys = ownKeys(source);
-  const lengthDescriptor = getOwnPropertyDescriptor(source, 'length');
-  if (!lengthDescriptor || !('value' in lengthDescriptor) || typeof lengthDescriptor.value !== 'number') {
-    return undefined;
-  }
-  const length = lengthDescriptor.value;
-  const children: Array<[number, unknown]> = [];
-  for (const key of keys) {
-    if (key === 'length') continue;
-    if (typeof key !== 'string' || !/^(0|[1-9]\d*)$/.test(key)) return undefined;
-    const index = Number(key);
-    if (!Number.isSafeInteger(index) || index >= length) return undefined;
-    if (!reserveExpansion(budget)) return undefined;
-    const descriptor = getOwnPropertyDescriptor(source, key);
-    if (!descriptor?.enumerable || !('value' in descriptor)) return undefined;
-    children.push([index, descriptor.value]);
-  }
-  if (children.length !== length) return undefined;
-  children.sort(([left], [right]) => left - right);
-  if (children.some(([index], position) => index !== position)) return undefined;
-  return { target: new Array<CoreValue>(length), children };
-}
-
-function inspectObject(
+function inspectContainer(
   source: object,
   omitUndefinedProperties: boolean,
-  budget: SnapshotBudget
-): { target: CoreObject; children: Array<[string, unknown]> } | undefined {
-  if (!isPlainObject(source)) return undefined;
-  const children: Array<[string, unknown]> = [];
+  budget: { remaining: number }
+): { target: CoreObject | CoreValue[]; children: Array<[string | number, unknown]> } | undefined {
+  const array = arrayIsArray(source);
+  if (!isPlainContainer(source, array)) return undefined;
   // A single ownKeys trap is atomic; budgeting can only bound work after it returns.
-  for (const key of ownKeys(source)) {
-    if (typeof key !== 'string' || !isUnicodeScalarString(key)) return undefined;
-    if (!reserveExpansion(budget)) return undefined;
+  const keys = ownKeys(source);
+  const children: Array<[string | number, unknown]> = [];
+  let length = 0;
+  let ordered = true;
+  if (array) {
+    const descriptor = getOwnPropertyDescriptor(source, 'length');
+    if (!descriptor || !('value' in descriptor) || typeof descriptor.value !== 'number') return undefined;
+    length = descriptor.value;
+  }
+  for (const key of keys) {
+    if (typeof key !== 'string') return undefined;
+    let property: string | number = key;
+    if (array) {
+      if (key === 'length') continue;
+      if (!/^(0|[1-9]\d*)$/.test(key)) return undefined;
+      property = Number(key);
+      if (!Number.isSafeInteger(property) || property >= length) return undefined;
+      if (property !== children.length) ordered = false;
+    } else if (!isUnicodeScalarString(key)) return undefined;
+
+    if (budget.remaining-- === 0) return undefined;
     const descriptor = getOwnPropertyDescriptor(source, key);
     if (!descriptor?.enumerable || !('value' in descriptor)) return undefined;
-    if (omitUndefinedProperties && descriptor.value === undefined) continue;
-    children.push([key, descriptor.value]);
+    if (!array && omitUndefinedProperties && descriptor.value === undefined) continue;
+    children.push([property, descriptor.value]);
   }
-  return { target: {}, children };
+  if (array) {
+    if (children.length !== length) return undefined;
+    if (!ordered) {
+      children.sort(([a], [b]) => Number(a) - Number(b));
+      if (children.some(([key], index) => key !== index)) return undefined;
+    }
+  }
+  return { target: array ? new Array<CoreValue>(length) : {}, children };
 }
 
 function snapshotCoreValueInternal(
@@ -176,9 +133,8 @@ function snapshotCoreValueInternal(
 ): CoreValue | undefined {
   let result: CoreValue | undefined;
   const active = new WeakSet<object>();
-  const budget: SnapshotBudget = { remaining: MAX_SNAPSHOT_NODES };
-  if (!reserveExpansion(budget)) return undefined;
-  const tasks: SnapshotTask[] = [{ kind: 'value', value, assign: (next) => (result = next) }];
+  const budget = { remaining: MAX_SNAPSHOT_NODES - 1 };
+  const tasks: SnapshotTask[] = [{ kind: 'root', value }];
 
   try {
     while (tasks.length > 0) {
@@ -189,36 +145,37 @@ function snapshotCoreValueInternal(
       }
 
       const current = task.value;
-      if (current === null || typeof current === 'boolean') {
-        task.assign(current);
-      } else if (typeof current === 'string') {
-        if (!isUnicodeScalarString(current)) return undefined;
-        task.assign(current);
-      } else if (typeof current === 'number') {
-        if (!isCoreNumber(current)) return undefined;
-        task.assign(current);
+      let copy: CoreValue;
+      if (
+        current === null ||
+        typeof current === 'boolean' ||
+        (typeof current === 'string' && isUnicodeScalarString(current)) ||
+        (typeof current === 'number' && isCoreNumber(current))
+      ) {
+        copy = current;
       } else if (typeof current === 'object') {
         if (active.has(current)) return undefined;
         active.add(current);
-        const inspected = arrayIsArray(current)
-          ? inspectArray(current, budget)
-          : inspectObject(current, omitUndefinedProperties, budget);
+        const inspected = inspectContainer(current, omitUndefinedProperties, budget);
         if (!inspected) return undefined;
-
-        task.assign(inspected.target);
+        const { target, children } = inspected;
+        copy = target;
         tasks.push({ kind: 'leave', value: current });
-        for (let index = inspected.children.length - 1; index >= 0; index -= 1) {
-          const [key, child] = inspected.children[index]!;
-          tasks.push({
-            kind: 'value',
-            value: child,
-            assign: (next, target = inspected.target, property = key) =>
-              define(target, property, next),
-          });
+        for (let index = children.length - 1; index >= 0; index -= 1) {
+          const [key, child] = children[index]!;
+          tasks.push({ kind: 'value', value: child, target, key });
         }
       } else {
         return undefined;
       }
+
+      if (task.kind === 'root') result = copy;
+      else defineProperty(task.target, task.key, {
+        value: copy,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
     }
   } catch {
     return undefined;
@@ -245,12 +202,14 @@ export function snapshotParams(value: unknown): Params | undefined {
     : undefined;
 }
 
+function snapshotObject(value: unknown): CoreObject | undefined {
+  const copy = snapshotCoreValue(value);
+  return copy !== null && typeof copy === 'object' && !arrayIsArray(copy) ? copy as CoreObject : undefined;
+}
+
 export function snapshotRequestObject(value: unknown): RequestObject | undefined {
-  const snapshot = snapshotCoreValue(value);
-  if (snapshot === undefined || snapshot === null || typeof snapshot !== 'object' || arrayIsArray(snapshot)) {
-    return undefined;
-  }
-  const record = snapshot as CoreObject;
+  const record = snapshotObject(value);
+  if (!record) return undefined;
   if (!hasOwn(record, 'toonrpc') || record.toonrpc !== TOONRPC_VERSION) return undefined;
   if (!hasOwn(record, 'method') || typeof record.method !== 'string' || record.method.length === 0) {
     return undefined;
@@ -270,11 +229,8 @@ export function snapshotRequestObject(value: unknown): RequestObject | undefined
 }
 
 export function snapshotErrorObject(value: unknown): ErrorObject | undefined {
-  const snapshot = snapshotCoreValue(value);
-  if (snapshot === undefined || snapshot === null || typeof snapshot !== 'object' || arrayIsArray(snapshot)) {
-    return undefined;
-  }
-  const record = snapshot as CoreObject;
+  const record = snapshotObject(value);
+  if (!record) return undefined;
   if (!hasOwn(record, 'code') || !hasOwn(record, 'message')) return undefined;
   if (
     typeof record.code !== 'number' ||
@@ -293,11 +249,8 @@ export function snapshotErrorObject(value: unknown): ErrorObject | undefined {
 }
 
 export function snapshotResponse(value: unknown): Response | undefined {
-  const snapshot = snapshotCoreValue(value);
-  if (snapshot === undefined || snapshot === null || typeof snapshot !== 'object' || arrayIsArray(snapshot)) {
-    return undefined;
-  }
-  const record = snapshot as CoreObject;
+  const record = snapshotObject(value);
+  if (!record) return undefined;
   if (!hasOwn(record, 'toonrpc') || record.toonrpc !== TOONRPC_VERSION) return undefined;
   if (!hasOwn(record, 'id') || !isId(record.id)) return undefined;
   const hasResult = hasOwn(record, 'result');
