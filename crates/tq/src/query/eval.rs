@@ -8,6 +8,7 @@ use super::assign;
 use super::ast::{BinaryOp, Expr, Pattern};
 use super::builtins;
 use super::halt;
+pub(super) use super::indexing::value_kind;
 use super::inputs::Inputs;
 use super::ordering::{compare_json_values, compare_key_json};
 
@@ -312,7 +313,7 @@ impl Expr {
                     _ => Value::Null,
                 })
                 .collect()),
-            Self::Foreach {
+            Self::Fold {
                 generator,
                 pattern,
                 initial,
@@ -326,14 +327,17 @@ impl Expr {
                     let binding = env.bind(pattern, &value)?;
                     let mut next = Vec::new();
                     for state in states {
-                        for updated in update.eval(&state, &binding)? {
-                            output.extend(extract.eval(&updated, &binding)?);
-                            next.push(updated);
+                        let updated = update.eval(&state, &binding)?;
+                        if let Some(filter) = extract {
+                            for value in &updated {
+                                output.extend(filter.eval(value, &binding)?);
+                            }
                         }
+                        next.extend(updated);
                     }
                     states = next;
                 }
-                Ok(output)
+                Ok(if extract.is_some() { output } else { states })
             }
             Self::Identity => Ok(vec![input.clone()]),
             Self::Index(base, index) => super::indexing::evaluate_index(base, index, input, env),
@@ -347,24 +351,6 @@ impl Expr {
                     output.extend(right.eval(&value, env)?);
                 }
                 Ok(output)
-            }
-            Self::Reduce {
-                generator,
-                pattern,
-                initial,
-                update,
-            } => {
-                let generated = generator.eval(input, env)?;
-                let mut states = initial.eval(input, env)?;
-                for value in generated {
-                    let binding = env.bind(pattern, &value)?;
-                    let mut next = Vec::new();
-                    for state in states {
-                        next.extend(update.eval(&state, &binding)?);
-                    }
-                    states = next;
-                }
-                Ok(states)
             }
             Self::Slice(base, start, end) => {
                 super::indexing::evaluate_slice(base, start.as_deref(), end.as_deref(), input, env)
@@ -815,7 +801,7 @@ fn evaluate_min_max_by(
     Ok(selected.map(|(_, value)| value).unwrap_or(Value::Null))
 }
 
-fn keyed_array_values(
+pub(super) fn keyed_array_values(
     input: &Value,
     filter: &Expr,
     env: &Env,
@@ -842,10 +828,7 @@ fn keyed_array_values(
 fn sort_key(filter: &Expr, input: &Value, env: &Env) -> Result<serde_json::Value, String> {
     let values = filter.eval(input, env)?;
     Ok(serde_json::Value::Array(
-        values
-            .into_iter()
-            .map(|value| value.to_json_value())
-            .collect(),
+        values.iter().map(Value::to_json_value).collect(),
     ))
 }
 
@@ -855,10 +838,7 @@ fn evaluate_has(input: &Value, key: &Value) -> Result<Value, String> {
             let index = parse_usize(index)?;
             Ok(Value::Bool(index < array.len()))
         }
-        (Value::Object(document), Value::String(key)) => {
-            Ok(Value::Bool(document.get(key).is_some()))
-        }
-        (Value::Object(document), Value::Number(key)) => {
+        (Value::Object(document), Value::String(key) | Value::Number(key)) => {
             Ok(Value::Bool(document.get(key).is_some()))
         }
         _ => Err("has() cannot check this value".to_owned()),
@@ -922,17 +902,6 @@ fn evaluate_from_entries(input: &Value) -> Result<Value, String> {
     }
 
     Ok(Value::from_json_value(serde_json::Value::Object(object)))
-}
-
-pub(super) fn value_kind(value: &Value) -> &'static str {
-    match value {
-        Value::Array(_) => "array",
-        Value::Bool(_) => "boolean",
-        Value::Null => "null",
-        Value::Number(_) => "number",
-        Value::Object(_) => "object",
-        Value::String(_) => "string",
-    }
 }
 
 fn entry_key_string(value: &Value) -> Result<String, String> {
@@ -1142,7 +1111,7 @@ fn parse_usize(value: &str) -> Result<usize, String> {
         .map_err(|_| format!("invalid array index `{value}`"))
 }
 
-fn number_value(value: f64) -> Result<Value, String> {
+pub(super) fn number_value(value: f64) -> Result<Value, String> {
     if !value.is_finite() {
         return Err("number is not finite".to_owned());
     }

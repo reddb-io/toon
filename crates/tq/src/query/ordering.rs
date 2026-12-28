@@ -1,19 +1,16 @@
 //! jq's total order over values, used by sorting, grouping and comparison.
 
-use super::eval::parse_number;
+use serde_json::Value;
 
 /// The ordering two values sort by. Numbers that cannot be read fall back to
 /// equality rather than failing, because a sort has no way to report an error.
-pub(super) fn compare_key_json(
-    left: &serde_json::Value,
-    right: &serde_json::Value,
-) -> std::cmp::Ordering {
+pub(super) fn compare_key_json(left: &Value, right: &Value) -> std::cmp::Ordering {
     compare_json_values(left, right).unwrap_or(std::cmp::Ordering::Equal)
 }
 
 pub(super) fn compare_json_values(
-    left: &serde_json::Value,
-    right: &serde_json::Value,
+    left: &Value,
+    right: &Value,
 ) -> Result<std::cmp::Ordering, String> {
     let left_rank = json_rank(left);
     let right_rank = json_rank(right);
@@ -22,15 +19,14 @@ pub(super) fn compare_json_values(
     }
 
     match (left, right) {
-        (serde_json::Value::Null, serde_json::Value::Null) => Ok(std::cmp::Ordering::Equal),
-        (serde_json::Value::Bool(left), serde_json::Value::Bool(right)) => Ok(left.cmp(right)),
-        (serde_json::Value::Number(left), serde_json::Value::Number(right)) => {
-            parse_number(&left.to_string())?
-                .partial_cmp(&parse_number(&right.to_string())?)
-                .ok_or_else(|| "cannot compare numbers".to_owned())
-        }
-        (serde_json::Value::String(left), serde_json::Value::String(right)) => Ok(left.cmp(right)),
-        (serde_json::Value::Array(left), serde_json::Value::Array(right)) => {
+        (Value::Null, Value::Null) => Ok(std::cmp::Ordering::Equal),
+        (Value::Bool(left), Value::Bool(right)) => Ok(left.cmp(right)),
+        (Value::Number(left), Value::Number(right)) => left
+            .as_f64()
+            .partial_cmp(&right.as_f64())
+            .ok_or_else(|| "cannot compare numbers".to_owned()),
+        (Value::String(left), Value::String(right)) => Ok(left.cmp(right)),
+        (Value::Array(left), Value::Array(right)) => {
             for (left, right) in left.iter().zip(right) {
                 let ordering = compare_json_values(left, right)?;
                 if !ordering.is_eq() {
@@ -39,7 +35,7 @@ pub(super) fn compare_json_values(
             }
             Ok(left.len().cmp(&right.len()))
         }
-        (serde_json::Value::Object(left), serde_json::Value::Object(right)) => {
+        (Value::Object(left), Value::Object(right)) => {
             let mut left_entries = left.iter().collect::<Vec<_>>();
             let mut right_entries = right.iter().collect::<Vec<_>>();
             left_entries.sort_by_key(|(key, _)| *key);
@@ -62,14 +58,14 @@ pub(super) fn compare_json_values(
     }
 }
 
-fn json_rank(value: &serde_json::Value) -> u8 {
+fn json_rank(value: &Value) -> u8 {
     match value {
-        serde_json::Value::Null => 0,
-        serde_json::Value::Bool(false) => 1,
-        serde_json::Value::Bool(true) => 2,
-        serde_json::Value::Number(_) => 3,
-        serde_json::Value::String(_) => 4,
-        serde_json::Value::Array(_) => 5,
-        serde_json::Value::Object(_) => 6,
+        Value::Null => 0,
+        Value::Bool(false) => 1,
+        Value::Bool(true) => 2,
+        Value::Number(_) => 3,
+        Value::String(_) => 4,
+        Value::Array(_) => 5,
+        Value::Object(_) => 6,
     }
 }

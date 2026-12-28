@@ -3,27 +3,32 @@ use std::cmp::Ordering;
 use reddb_io_toon::{Array, Value};
 
 use super::super::ast::Expr;
-use super::super::eval::{self, Env};
+use super::super::eval::{self, is_truthy, number_value, value_kind, Env};
+use super::super::ordering::compare_key_json;
 use super::Builtin;
 
 pub(super) const BUILTINS: &[Builtin] = &[
-    Builtin::new("all", 0, call_all),
-    Builtin::new("all", 1, call_all),
-    Builtin::new("all", 2, call_all),
-    Builtin::new("any", 0, call_any),
-    Builtin::new("any", 1, call_any),
-    Builtin::new("any", 2, call_any),
+    Builtin::new("all", 0, |a, v, e| call_all_any(a, v, e, true)),
+    Builtin::new("all", 1, |a, v, e| call_all_any(a, v, e, true)),
+    Builtin::new("all", 2, |a, v, e| call_all_any(a, v, e, true)),
+    Builtin::new("any", 0, |a, v, e| call_all_any(a, v, e, false)),
+    Builtin::new("any", 1, |a, v, e| call_all_any(a, v, e, false)),
+    Builtin::new("any", 2, |a, v, e| call_all_any(a, v, e, false)),
     Builtin::new("contains", 1, call_contains),
-    Builtin::new("first", 0, call_first),
-    Builtin::new("first", 1, call_first),
+    Builtin::new("first", 0, |a, v, e| endpoint(a, v, e, false)),
+    Builtin::new("first", 1, |a, v, e| endpoint(a, v, e, false)),
     Builtin::new("flatten", 0, call_flatten),
     Builtin::new("flatten", 1, call_flatten),
     Builtin::new("group_by", 1, eval::call_group_by),
-    Builtin::new("index", 1, call_index),
-    Builtin::new("indices", 1, call_indices),
+    Builtin::new("index", 1, |a, v, e| {
+        search_results(a, v, e, SearchResult::First)
+    }),
+    Builtin::new("indices", 1, |a, v, e| {
+        search_results(a, v, e, SearchResult::All)
+    }),
     Builtin::new("inside", 1, call_inside),
-    Builtin::new("last", 0, call_last),
-    Builtin::new("last", 1, call_last),
+    Builtin::new("last", 0, |a, v, e| endpoint(a, v, e, true)),
+    Builtin::new("last", 1, |a, v, e| endpoint(a, v, e, true)),
     Builtin::new("limit", 2, call_limit),
     Builtin::new("map", 1, eval::call_map),
     Builtin::new("max", 0, call_max),
@@ -36,14 +41,16 @@ pub(super) const BUILTINS: &[Builtin] = &[
     Builtin::new("range", 2, call_range),
     Builtin::new("range", 3, call_range),
     Builtin::new("reverse", 0, call_reverse),
-    Builtin::new("rindex", 1, call_rindex),
+    Builtin::new("rindex", 1, |a, v, e| {
+        search_results(a, v, e, SearchResult::Last)
+    }),
     Builtin::new("sort", 0, call_sort),
     Builtin::new("sort_by", 1, eval::call_sort_by),
     Builtin::new("transpose", 0, call_transpose),
     Builtin::new("unique", 0, eval::call_unique),
     Builtin::new("unique_by", 1, call_unique_by),
-    Builtin::new("until", 2, call_until),
-    Builtin::new("while", 2, call_while),
+    Builtin::new("until", 2, |a, v, e| iterate_condition(a, v, e, false)),
+    Builtin::new("while", 2, |a, v, e| iterate_condition(a, v, e, true)),
 ];
 
 fn call_sort(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
@@ -80,34 +87,12 @@ fn min_max(input: &Value, max: bool) -> Result<Value, String> {
 }
 
 fn call_unique_by(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
-    let Value::Array(array) = input else {
-        if matches!(input, Value::Object(_)) {
-            return Err(
-                "object and array cannot be sorted, as they are not both arrays".to_owned(),
-            );
-        }
-        return Err(format!("Cannot iterate over {}", value_description(input)));
-    };
-    let values = array.values();
-    let mut keyed = values
-        .into_iter()
-        .map(|value| Ok((filter_key(&arguments[0], &value, env)?, value)))
-        .collect::<Result<Vec<_>, String>>()?;
-    keyed.sort_by(|left, right| compare_json(&left.0, &right.0));
+    let mut keyed = eval::keyed_array_values(input, &arguments[0], env)?;
+    keyed.sort_by(|left, right| compare_key_json(&left.0, &right.0));
     keyed.dedup_by(|left, right| left.0 == right.0);
     Ok(vec![Value::Array(Array::List(
         keyed.into_iter().map(|(_, value)| value).collect(),
     ))])
-}
-
-fn filter_key(filter: &Expr, input: &Value, env: &Env) -> Result<serde_json::Value, String> {
-    let values = filter.eval(input, env)?;
-    Ok(serde_json::Value::Array(
-        values
-            .into_iter()
-            .map(|value| value.to_json_value())
-            .collect(),
-    ))
 }
 
 fn call_flatten(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
@@ -150,22 +135,17 @@ fn call_range(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>
                 .collect::<Result<Vec<_>, _>>()
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let starts = if arguments.len() == 1 {
-        vec![0.0]
-    } else {
-        numbers[0].clone()
-    };
-    let ends = &numbers[usize::from(arguments.len() > 1)];
-    let steps = if arguments.len() == 3 {
-        numbers[2].clone()
-    } else {
-        vec![1.0]
+    let (starts, ends, steps): (&[f64], &[f64], &[f64]) = match numbers.as_slice() {
+        [end] => (&[0.0], end, &[1.0]),
+        [start, end] => (start, end, &[1.0]),
+        [start, end, step] => (start, end, step),
+        _ => unreachable!(),
     };
     let mut output = Vec::new();
-    for start in starts {
-        for end in ends {
-            for step in &steps {
-                append_range(start, *end, *step, &mut output)?;
+    for &start in starts {
+        for &end in ends {
+            for &step in steps {
+                append_range(start, end, step, &mut output)?;
             }
         }
     }
@@ -178,9 +158,6 @@ fn append_range(
     step: f64,
     output: &mut Vec<Value>,
 ) -> Result<(), String> {
-    if step == 0.0 || (step > 0.0 && current >= end) || (step < 0.0 && current <= end) {
-        return Ok(());
-    }
     while (step > 0.0 && current < end) || (step < 0.0 && current > end) {
         output.push(number_value(current)?);
         current += step;
@@ -191,37 +168,23 @@ fn append_range(
     Ok(())
 }
 
-fn call_first(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
-    if arguments.is_empty() {
-        if matches!(input, Value::Null) {
-            return Ok(vec![Value::Null]);
-        }
-        let values = match input {
-            Value::Array(array) => array.values(),
-            _ => return Err(cannot_index_with_number(input)),
+fn endpoint(args: &[Expr], input: &Value, env: &Env, last: bool) -> Result<Vec<Value>, String> {
+    if let Some(filter) = args.first() {
+        let mut values = filter.eval(input, env)?.into_iter();
+        let selected = if last {
+            values.next_back()
+        } else {
+            values.next()
         };
-        return Ok(vec![values.first().cloned().unwrap_or(Value::Null)]);
+        return Ok(selected.into_iter().collect());
     }
-    Ok(arguments[0].eval(input, env)?.into_iter().take(1).collect())
-}
-
-fn call_last(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
-    if arguments.is_empty() {
-        if matches!(input, Value::Null) {
-            return Ok(vec![Value::Null]);
-        }
-        let values = match input {
-            Value::Array(array) => array.values(),
-            _ => return Err(cannot_index_with_number(input)),
-        };
-        return Ok(vec![values.last().cloned().unwrap_or(Value::Null)]);
-    }
-    Ok(arguments[0]
-        .eval(input, env)?
-        .into_iter()
-        .last()
-        .into_iter()
-        .collect())
+    let values = match input {
+        Value::Null => return Ok(vec![Value::Null]),
+        Value::Array(Array::List(values)) => values,
+        _ => return Err(cannot_index_with_number(input)),
+    };
+    let selected = if last { values.last() } else { values.first() };
+    Ok(vec![selected.cloned().unwrap_or(Value::Null)])
 }
 
 fn call_nth(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
@@ -232,7 +195,7 @@ fn call_nth(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, 
             return Ok(vec![Value::Null]);
         }
         let values = match input {
-            Value::Array(array) => array.values(),
+            Value::Array(Array::List(values)) => values,
             _ => return Err(cannot_index_with_number(input)),
         };
         let index = if number < 0.0 {
@@ -265,14 +228,6 @@ fn call_limit(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>
     Ok(values.into_iter().take(count.ceil() as usize).collect())
 }
 
-fn call_until(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
-    iterate_condition(arguments, input, env, false)
-}
-
-fn call_while(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
-    iterate_condition(arguments, input, env, true)
-}
-
 fn iterate_condition(
     arguments: &[Expr],
     input: &Value,
@@ -302,14 +257,6 @@ fn iterate_condition(
     Ok(output)
 }
 
-fn call_any(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
-    call_all_any(arguments, input, env, false)
-}
-
-fn call_all(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
-    call_all_any(arguments, input, env, true)
-}
-
 fn call_all_any(
     arguments: &[Expr],
     input: &Value,
@@ -319,25 +266,25 @@ fn call_all_any(
     let generated = match arguments {
         [] | [_] => match input {
             Value::Array(array) => array.values(),
-            _ => return Err(format!("Cannot iterate over {}", value_description(input))),
+            _ => return Err(format!("Cannot iterate over {}", value_kind(input))),
         },
         [generator, _] => generator.eval(input, env)?,
         _ => unreachable!("all/any arity is checked by dispatch"),
     };
-    let mut booleans = Vec::new();
+    let mut result = all;
     for value in generated {
-        if arguments.is_empty() {
-            booleans.push(is_truthy(&value));
+        let satisfied = if let Some(condition) = arguments.last() {
+            condition
+                .eval(&value, env)?
+                .iter()
+                .all(|item| is_truthy(item) == all)
         } else {
-            let condition = arguments.last().expect("condition exists");
-            booleans.extend(condition.eval(&value, env)?.iter().map(is_truthy));
+            is_truthy(&value) == all
+        };
+        if !satisfied {
+            result = !all;
         }
     }
-    let result = if all {
-        booleans.into_iter().all(|value| value)
-    } else {
-        booleans.into_iter().any(|value| value)
-    };
     Ok(vec![Value::Bool(result)])
 }
 
@@ -360,21 +307,12 @@ fn call_inside(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value
 fn contains_value(container: &Value, sought: &Value) -> Result<bool, String> {
     match (container, sought) {
         (Value::String(container), Value::String(sought)) => Ok(container.contains(sought)),
-        (Value::Array(container), Value::Array(sought)) => {
-            let available = container.values();
-            for item in sought.values() {
-                let mut found = false;
-                for candidate in &available {
-                    if contains_value(candidate, &item).unwrap_or(false) {
-                        found = true;
-                        break;
-                    }
-                }
-                if !found {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
+        (Value::Array(Array::List(available)), Value::Array(Array::List(items))) => {
+            Ok(items.iter().all(|item| {
+                available
+                    .iter()
+                    .any(|candidate| contains_value(candidate, item).unwrap_or(false))
+            }))
         }
         (Value::Object(container), Value::Object(sought)) => {
             let serde_json::Value::Object(sought) = sought.to_json_value() else {
@@ -397,18 +335,6 @@ fn contains_value(container: &Value, sought: &Value) -> Result<bool, String> {
         }
         _ => Err("values cannot have their containment checked".to_owned()),
     }
-}
-
-fn call_indices(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
-    search_results(arguments, input, env, SearchResult::All)
-}
-
-fn call_index(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
-    search_results(arguments, input, env, SearchResult::First)
-}
-
-fn call_rindex(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
-    search_results(arguments, input, env, SearchResult::Last)
 }
 
 enum SearchResult {
@@ -438,14 +364,16 @@ fn search_results(
                         .map(|index| Value::Number(index.to_string()))
                         .collect(),
                 )),
-                SearchResult::First => indices
-                    .first()
-                    .map(|index| Value::Number(index.to_string()))
-                    .unwrap_or(Value::Null),
-                SearchResult::Last => indices
-                    .last()
-                    .map(|index| Value::Number(index.to_string()))
-                    .unwrap_or(Value::Null),
+                SearchResult::First | SearchResult::Last => {
+                    let index = if matches!(result, SearchResult::First) {
+                        indices.first()
+                    } else {
+                        indices.last()
+                    };
+                    index
+                        .map(|i| Value::Number(i.to_string()))
+                        .unwrap_or(Value::Null)
+                }
             })
         })
         .collect()
@@ -458,15 +386,12 @@ fn find_indices(input: &Value, sought: &Value) -> Result<Vec<usize>, String> {
             let sought = sought.chars().collect::<Vec<_>>();
             Ok(subslice_indices(&input, &sought))
         }
-        (Value::Array(input), Value::Array(sought)) => {
-            Ok(subslice_indices(&input.values(), &sought.values()))
+        (Value::Array(Array::List(input)), Value::Array(Array::List(sought))) => {
+            Ok(subslice_indices(input, sought))
         }
-        (Value::Array(input), sought) => Ok(input
-            .values()
-            .iter()
-            .enumerate()
-            .filter_map(|(index, value)| (value == sought).then_some(index))
-            .collect()),
+        (Value::Array(Array::List(input)), sought) => {
+            Ok(subslice_indices(input, std::slice::from_ref(sought)))
+        }
         (Value::String(_), _) => Err("Cannot index string with number".to_owned()),
         _ => Err("Cannot index value".to_owned()),
     }
@@ -530,94 +455,10 @@ fn as_number(value: &Value, error: &str) -> Result<f64, String> {
     }
 }
 
-fn number_value(value: f64) -> Result<Value, String> {
-    if !value.is_finite() {
-        return Err("number is not finite".to_owned());
-    }
-    if value.fract() == 0.0 {
-        Ok(Value::Number(format!("{value:.0}")))
-    } else {
-        serde_json::Number::from_f64(value)
-            .map(|number| Value::Number(number.to_string()))
-            .ok_or_else(|| "number is not finite".to_owned())
-    }
-}
-
-fn is_truthy(value: &Value) -> bool {
-    !matches!(value, Value::Bool(false) | Value::Null)
-}
-
 fn cannot_index_with_number(value: &Value) -> String {
-    format!("Cannot index {} with number", value_description(value))
-}
-
-fn value_description(value: &Value) -> &'static str {
-    match value {
-        Value::Array(_) => "array",
-        Value::Bool(_) => "boolean",
-        Value::Null => "null",
-        Value::Number(_) => "number",
-        Value::Object(_) => "object",
-        Value::String(_) => "string",
-    }
+    format!("Cannot index {} with number", value_kind(value))
 }
 
 fn compare_values(left: &Value, right: &Value) -> Ordering {
-    compare_json(&left.to_json_value(), &right.to_json_value())
-}
-
-fn compare_json(left: &serde_json::Value, right: &serde_json::Value) -> Ordering {
-    let rank = |value: &serde_json::Value| match value {
-        serde_json::Value::Null => 0,
-        serde_json::Value::Bool(false) => 1,
-        serde_json::Value::Bool(true) => 2,
-        serde_json::Value::Number(_) => 3,
-        serde_json::Value::String(_) => 4,
-        serde_json::Value::Array(_) => 5,
-        serde_json::Value::Object(_) => 6,
-    };
-    match rank(left).cmp(&rank(right)) {
-        Ordering::Equal => {}
-        ordering => return ordering,
-    }
-    match (left, right) {
-        (serde_json::Value::Null, serde_json::Value::Null) => Ordering::Equal,
-        (serde_json::Value::Bool(left), serde_json::Value::Bool(right)) => left.cmp(right),
-        (serde_json::Value::Number(left), serde_json::Value::Number(right)) => left
-            .as_f64()
-            .partial_cmp(&right.as_f64())
-            .unwrap_or(Ordering::Equal),
-        (serde_json::Value::String(left), serde_json::Value::String(right)) => left.cmp(right),
-        (serde_json::Value::Array(left), serde_json::Value::Array(right)) => {
-            compare_slices(left, right)
-        }
-        (serde_json::Value::Object(left), serde_json::Value::Object(right)) => {
-            let mut left = left.iter().collect::<Vec<_>>();
-            let mut right = right.iter().collect::<Vec<_>>();
-            left.sort_by_key(|(key, _)| *key);
-            right.sort_by_key(|(key, _)| *key);
-            for ((left_key, left_value), (right_key, right_value)) in left.iter().zip(&right) {
-                match left_key.cmp(right_key) {
-                    Ordering::Equal => {}
-                    ordering => return ordering,
-                }
-                match compare_json(left_value, right_value) {
-                    Ordering::Equal => {}
-                    ordering => return ordering,
-                }
-            }
-            left.len().cmp(&right.len())
-        }
-        _ => Ordering::Equal,
-    }
-}
-
-fn compare_slices(left: &[serde_json::Value], right: &[serde_json::Value]) -> Ordering {
-    for (left, right) in left.iter().zip(right) {
-        match compare_json(left, right) {
-            Ordering::Equal => {}
-            ordering => return ordering,
-        }
-    }
-    left.len().cmp(&right.len())
+    compare_key_json(&left.to_json_value(), &right.to_json_value())
 }

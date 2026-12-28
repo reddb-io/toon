@@ -24,12 +24,12 @@ pub(super) enum Expr {
     Empty,
     Environment,
     Field(Box<Expr>, String),
-    Foreach {
+    Fold {
         generator: Box<Expr>,
         pattern: Pattern,
         initial: Box<Expr>,
         update: Box<Expr>,
-        extract: Box<Expr>,
+        extract: Option<Box<Expr>>,
     },
     Identity,
     Index(Box<Expr>, Box<Expr>),
@@ -38,12 +38,6 @@ pub(super) enum Expr {
     Object(Vec<(String, Expr)>),
     Optional(Box<Expr>),
     Pipe(Box<Expr>, Box<Expr>),
-    Reduce {
-        generator: Box<Expr>,
-        pattern: Pattern,
-        initial: Box<Expr>,
-        update: Box<Expr>,
-    },
     Slice(Box<Expr>, Option<Box<Expr>>, Option<Box<Expr>>),
     Try(Box<Expr>, Option<Box<Expr>>),
     Variable(String),

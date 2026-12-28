@@ -4,101 +4,55 @@ use super::super::ast::Expr;
 use super::super::eval::{self, Env};
 use super::Builtin;
 
+fn select(value: &Value, keep: bool) -> Result<Vec<Value>, String> {
+    Ok(if keep {
+        vec![value.clone()]
+    } else {
+        Vec::new()
+    })
+}
+
+fn iterable(value: &Value) -> bool {
+    matches!(value, Value::Array(_) | Value::Object(_))
+}
+
 pub(super) const BUILTINS: &[Builtin] = &[
-    Builtin::new("arrays", 0, call_arrays),
-    Builtin::new("booleans", 0, call_booleans),
-    Builtin::new("infinite", 0, call_infinite),
-    Builtin::new("isnan", 0, call_isnan),
-    Builtin::new("isinfinite", 0, call_isinfinite),
-    Builtin::new("iterables", 0, call_iterables),
+    Builtin::new("arrays", 0, |_, v, _| {
+        select(v, matches!(v, Value::Array(_)))
+    }),
+    Builtin::new("booleans", 0, |_, v, _| {
+        select(v, matches!(v, Value::Bool(_)))
+    }),
+    Builtin::new("infinite", 0, |_, _, _| {
+        Ok(vec![Value::Number("inf".into())])
+    }),
+    Builtin::new("isnan", 0, |_, v, _| numeric_test(v, f64::is_nan)),
+    Builtin::new("isinfinite", 0, |_, v, _| numeric_test(v, f64::is_infinite)),
+    Builtin::new("iterables", 0, |_, v, _| select(v, iterable(v))),
     Builtin::new("length", 0, eval::call_length),
-    Builtin::new("nan", 0, call_nan),
-    Builtin::new("nulls", 0, call_nulls),
-    Builtin::new("numbers", 0, call_numbers),
-    Builtin::new("objects", 0, call_objects),
-    Builtin::new("scalars", 0, call_scalars),
-    Builtin::new("strings", 0, call_strings),
+    Builtin::new("nan", 0, |_, _, _| Ok(vec![Value::Number("NaN".into())])),
+    Builtin::new("nulls", 0, |_, v, _| select(v, matches!(v, Value::Null))),
+    Builtin::new("numbers", 0, |_, v, _| {
+        select(v, matches!(v, Value::Number(_)))
+    }),
+    Builtin::new("objects", 0, |_, v, _| {
+        select(v, matches!(v, Value::Object(_)))
+    }),
+    Builtin::new("scalars", 0, |_, v, _| select(v, !iterable(v))),
+    Builtin::new("strings", 0, |_, v, _| {
+        select(v, matches!(v, Value::String(_)))
+    }),
     Builtin::new("toarray", 0, call_toarray).divergent("`toarray/0` is not defined by jq 1.7.1"),
-    Builtin::new("type", 0, call_type),
-    Builtin::new("values", 0, call_values),
+    Builtin::new("type", 0, |_, v, _| {
+        Ok(vec![Value::String(eval::value_kind(v).into())])
+    }),
+    Builtin::new("values", 0, |_, v, _| select(v, !matches!(v, Value::Null))),
 ];
 
-fn call_arrays(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    Ok(select(input, matches!(input, Value::Array(_))))
-}
-
-fn call_booleans(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    Ok(select(input, matches!(input, Value::Bool(_))))
-}
-
-fn call_infinite(_: &[Expr], _: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    Ok(vec![Value::Number("inf".to_owned())])
-}
-
-fn call_isnan(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    let is_nan = match input {
-        Value::Number(value) => value.parse::<f64>().is_ok_and(f64::is_nan),
-        _ => false,
-    };
-    Ok(vec![Value::Bool(is_nan)])
-}
-
-fn call_isinfinite(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    let is_infinite = match input {
-        Value::Number(value) => value.parse::<f64>().is_ok_and(f64::is_infinite),
-        _ => false,
-    };
-    Ok(vec![Value::Bool(is_infinite)])
-}
-
-fn call_nan(_: &[Expr], _: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    Ok(vec![Value::Number("NaN".to_owned())])
-}
-
-fn call_iterables(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    Ok(select(
-        input,
-        matches!(input, Value::Array(_) | Value::Object(_)),
-    ))
-}
-
-fn call_type(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    let name = match input {
-        Value::Array(_) => "array",
-        Value::Bool(_) => "boolean",
-        Value::Null => "null",
-        Value::Number(_) => "number",
-        Value::Object(_) => "object",
-        Value::String(_) => "string",
-    };
-    Ok(vec![Value::String(name.to_owned())])
-}
-
-fn call_values(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    Ok(select(input, !matches!(input, Value::Null)))
-}
-
-fn call_nulls(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    Ok(select(input, matches!(input, Value::Null)))
-}
-
-fn call_numbers(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    Ok(select(input, matches!(input, Value::Number(_))))
-}
-
-fn call_objects(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    Ok(select(input, matches!(input, Value::Object(_))))
-}
-
-fn call_scalars(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    Ok(select(
-        input,
-        !matches!(input, Value::Array(_) | Value::Object(_)),
-    ))
-}
-
-fn call_strings(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    Ok(select(input, matches!(input, Value::String(_))))
+fn numeric_test(value: &Value, test: fn(f64) -> bool) -> Result<Vec<Value>, String> {
+    Ok(vec![Value::Bool(
+        matches!(value, Value::Number(n) if n.parse().is_ok_and(test)),
+    )])
 }
 
 fn call_toarray(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
@@ -107,8 +61,4 @@ fn call_toarray(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String
         _ => Value::Array(reddb_io_toon::Array::List(vec![input.clone()])),
     };
     Ok(vec![array])
-}
-
-fn select(input: &Value, matches: bool) -> Vec<Value> {
-    matches.then(|| input.clone()).into_iter().collect()
 }
