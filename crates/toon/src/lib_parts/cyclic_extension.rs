@@ -252,15 +252,15 @@ fn write_cyclic_discriminated_arrays(
     let mut seen_keys = Vec::new();
     let mut sections = Vec::with_capacity(document.fields.len());
     for field in &document.fields {
-        if seen_keys.contains(&field.key) || !is_cyclic_header_token(&field.key) {
+        if seen_keys.contains(&field.key.as_str()) || !is_cyclic_header_token(&field.key) {
             return Ok(false);
         }
-        seen_keys.push(field.key.clone());
+        seen_keys.push(field.key.as_str());
         let Value::Array(array) = &field.value else {
             return Ok(false);
         };
-        let values = array.values();
-        let Some(shape) = cyclic_array_shape(&values, 1, delimiter, max_depth)? else {
+        check_encode_depth(1, delimiter, max_depth)?;
+        let Some(shape) = cyclic_array_shape(array.as_slice()) else {
             return Ok(false);
         };
         sections.push(CyclicEncodedSection {
@@ -275,29 +275,17 @@ fn write_cyclic_discriminated_arrays(
     Ok(true)
 }
 
-fn cyclic_array_shape(
-    values: &[Value],
-    depth: usize,
-    delimiter: char,
-    max_depth: usize,
-) -> Result<Option<CyclicArrayShape>, EncodeError> {
-    check_encode_depth(depth, delimiter, max_depth)?;
+fn cyclic_array_shape(values: &[Value]) -> Option<CyclicArrayShape> {
     let rows = values
         .iter()
         .map(|value| match value {
             Value::Object(document) if document_has_unique_keys(document) => Some(document),
             _ => None,
         })
-        .collect::<Option<Vec<_>>>();
-    let Some(rows) = rows else {
-        return Ok(None);
-    };
-
-    let Some(discriminator) = cyclic_discriminator(&rows) else {
-        return Ok(None);
-    };
+        .collect::<Option<Vec<_>>>()?;
+    let discriminator = cyclic_discriminator(&rows)?;
     if !is_cyclic_header_token(&discriminator) {
-        return Ok(None);
+        return None;
     }
     let labels = rows
         .iter()
@@ -307,13 +295,10 @@ fn cyclic_array_shape(
         })
         .collect::<Option<Vec<_>>>()
         .expect("cyclic_discriminator checked string labels");
-    let Some(order) = cyclic_order(&labels) else {
-        return Ok(None);
-    };
-
+    let order = cyclic_order(&labels)?;
     let common = cyclic_common_fields(&rows, &discriminator);
     if common.iter().any(|key| !is_cyclic_header_token(key)) {
-        return Ok(None);
+        return None;
     }
     let mut common_rows = Vec::with_capacity(rows.len());
     let mut groups_by_label: HashMap<String, Vec<Document>> = HashMap::new();
@@ -336,7 +321,7 @@ fn cyclic_array_shape(
             .filter(|field| !common_or_discriminator(&field.key))
         {
             if !flatten_cyclic_value(&field.value, &field.key, &mut payload) {
-                return Ok(None);
+                return None;
             }
         }
         groups_by_label
@@ -349,11 +334,9 @@ fn cyclic_array_shape(
         let rows = groups_by_label
             .remove(label)
             .expect("cycle labels come from the row labels");
-        let Some(fields) = cyclic_uniform_fields(&rows) else {
-            return Ok(None);
-        };
+        let fields = cyclic_uniform_fields(&rows)?;
         if fields.is_empty() {
-            return Ok(None);
+            return None;
         }
         groups.push(CyclicGroup {
             label: label.clone(),
@@ -362,37 +345,26 @@ fn cyclic_array_shape(
         });
     }
 
-    Ok(Some(CyclicArrayShape {
+    Some(CyclicArrayShape {
         discriminator,
         len: values.len(),
         common,
         common_rows,
         order,
         groups,
-    }))
+    })
 }
 
 fn document_has_unique_keys(document: &Document) -> bool {
-    let mut keys = Vec::with_capacity(document.fields.len());
-    for field in &document.fields {
-        if keys.contains(&field.key) {
-            return false;
-        }
-        keys.push(field.key.clone());
-    }
-    true
+    document.fields.iter().enumerate().all(|(index, field)| {
+        !document.fields[..index].iter().any(|other| other.key == field.key)
+    })
 }
 
 fn cyclic_discriminator(rows: &[&Document]) -> Option<String> {
-    for key in ["type", "kind", "event"] {
-        if rows
-            .iter()
-            .all(|row| matches!(row.get(key), Some(Value::String(_))))
-        {
-            return Some(key.to_owned());
-        }
-    }
-    None
+    ["type", "kind", "event"].into_iter()
+        .find(|key| rows.iter().all(|row| matches!(row.get(key), Some(Value::String(_)))))
+        .map(str::to_owned)
 }
 
 fn cyclic_order(labels: &[String]) -> Option<CyclicOrder> {
@@ -490,7 +462,7 @@ fn flatten_cyclic_value(value: &Value, prefix: &str, output: &mut Document) -> b
     }
     match value {
         Value::Array(array) => {
-            let values = array.values();
+            let values = array.as_slice();
             output.fields.push(Field {
                 key: format!("{prefix}.length"),
                 value: Value::Number(values.len().to_string()),
@@ -508,17 +480,9 @@ fn flatten_cyclic_value(value: &Value, prefix: &str, output: &mut Document) -> b
 }
 
 fn cyclic_uniform_fields(rows: &[Document]) -> Option<Vec<String>> {
-    let fields: Vec<String> = rows
-        .first()
-        .map(|row| row.fields.iter().map(|field| field.key.clone()).collect())?;
-    if rows.iter().all(|row| {
-        row.fields.len() == fields.len()
-            && row
-                .fields
-                .iter()
-                .zip(&fields)
-                .all(|(field, expected)| field.key == *expected)
-    }) && fields.iter().all(|field| is_bare_cyclic_path(field))
+    let fields: Vec<String> = rows.first()?.fields.iter().map(|field| field.key.clone()).collect();
+    if fields.iter().all(|name| is_bare_cyclic_path(name))
+        && rows.iter().all(|row| row.fields.iter().map(|field| &field.key).eq(&fields))
     {
         Some(fields)
     } else {
@@ -562,9 +526,9 @@ fn inflate_cyclic_value(value: &Value, line: usize) -> Result<Value, ParseError>
         Value::Object(document) => inflate_cyclic_document(document, line),
         Value::Array(array) => Ok(Value::Array(Array::List(
             array
-                .values()
-                .into_iter()
-                .map(|value| inflate_cyclic_value(&value, line))
+                .as_slice()
+                .iter()
+                .map(|value| inflate_cyclic_value(value, line))
                 .collect::<Result<Vec<_>, _>>()?,
         ))),
         value => Ok(value.clone()),

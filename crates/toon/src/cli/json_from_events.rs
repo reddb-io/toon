@@ -11,14 +11,16 @@ use crate::{ToonEvent, Value};
 use super::errors::CliError;
 use super::io::{CliIo, OutputSink};
 
-enum Context {
-    Object {
-        needs_comma: bool,
-        expect_value: bool,
-    },
-    Array {
-        needs_comma: bool,
-    },
+#[derive(PartialEq)]
+enum Expected {
+    ArrayItem,
+    ObjectKey,
+    ObjectValue,
+}
+
+struct Context {
+    expected: Expected,
+    needs_comma: bool,
 }
 
 /// One slot per key, in first occurrence order. Buffer events instead of
@@ -44,7 +46,6 @@ impl ObjectFields {
 pub struct JsonWriter {
     stack: Vec<Context>,
     objects: Vec<ObjectFields>,
-    depth: usize,
     indent: usize,
 }
 
@@ -53,7 +54,6 @@ impl JsonWriter {
         Self {
             stack: Vec::new(),
             objects: Vec::new(),
-            depth: 0,
             indent,
         }
     }
@@ -109,47 +109,42 @@ impl JsonWriter {
         io: &mut dyn CliIo,
     ) -> Result<(), CliError> {
         match event {
-            ToonEvent::StartObject { .. } => {
+            ToonEvent::StartObject { .. } | ToonEvent::StartArray { .. } => {
                 self.value_prefix(sink, io)?;
-                sink.write("{", io)?;
-                self.stack.push(Context::Object {
+                let (bracket, expected) = if matches!(event, ToonEvent::StartObject { .. }) {
+                    ("{", Expected::ObjectKey)
+                } else {
+                    ("[", Expected::ArrayItem)
+                };
+                sink.write(bracket, io)?;
+                self.stack.push(Context {
+                    expected,
                     needs_comma: false,
-                    expect_value: false,
                 });
-                self.depth += 1;
-            }
-            ToonEvent::StartArray { .. } => {
-                self.value_prefix(sink, io)?;
-                sink.write("[", io)?;
-                self.stack.push(Context::Array { needs_comma: false });
-                self.depth += 1;
             }
             ToonEvent::EndObject { .. } => self.close("}", sink, io)?,
             ToonEvent::EndArray { .. } => self.close("]", sink, io)?,
             ToonEvent::Key { key, .. } => {
-                let Some(Context::Object {
-                    needs_comma,
-                    expect_value,
-                }) = self.stack.last_mut()
+                let Some(context) = self
+                    .stack
+                    .last_mut()
+                    .filter(|c| c.expected != Expected::ArrayItem)
                 else {
                     return Err(mismatched("key event outside of object context"));
                 };
-                let separated = *needs_comma;
-                *expect_value = true;
-                *needs_comma = true;
-
-                if separated {
-                    sink.write(",", io)?;
-                }
-                self.newline_indent(self.depth, sink, io)?;
+                context.expected = Expected::ObjectValue;
+                let separated = std::mem::replace(&mut context.needs_comma, true);
+                self.separator(separated, sink, io)?;
                 sink.write(&quote(key), io)?;
                 sink.write(if self.indent > 0 { ": " } else { ":" }, io)?;
             }
             ToonEvent::Primitive { value, .. } => {
-                if let Some(Context::Object { expect_value, .. }) = self.stack.last() {
-                    if !*expect_value {
-                        return Err(mismatched("primitive event without a preceding key"));
-                    }
+                if self
+                    .stack
+                    .last()
+                    .is_some_and(|c| c.expected == Expected::ObjectKey)
+                {
+                    return Err(mismatched("primitive event without a preceding key"));
                 }
                 self.value_prefix(sink, io)?;
                 let rendered = match value {
@@ -185,21 +180,13 @@ impl JsonWriter {
         sink: &mut OutputSink,
         io: &mut dyn CliIo,
     ) -> Result<(), CliError> {
-        let Some(context) = self.stack.pop() else {
-            return Err(mismatched("mismatched container end event"));
-        };
-        let (populated, matches) = match (&context, bracket) {
-            (Context::Object { needs_comma, .. }, "}") => (*needs_comma, true),
-            (Context::Array { needs_comma }, "]") => (*needs_comma, true),
-            _ => (false, false),
-        };
-        if !matches {
-            return Err(mismatched("mismatched container end event"));
-        }
-
-        self.depth -= 1;
-        if populated {
-            self.newline_indent(self.depth, sink, io)?;
+        let context = self
+            .stack
+            .pop()
+            .filter(|c| (c.expected == Expected::ArrayItem) == (bracket == "]"))
+            .ok_or_else(|| mismatched("mismatched container end event"))?;
+        if context.needs_comma {
+            self.newline_indent(sink, io)?;
         }
         sink.write(bracket, io)?;
         self.value_complete();
@@ -209,41 +196,38 @@ impl JsonWriter {
     /// Writes the comma and indentation an array element needs before itself.
     /// Object members are prefixed by their key event instead.
     fn value_prefix(&mut self, sink: &mut OutputSink, io: &mut dyn CliIo) -> Result<(), CliError> {
-        let Some(Context::Array { needs_comma }) = self.stack.last() else {
-            return Ok(());
-        };
-        let separated = *needs_comma;
-
-        if separated {
-            sink.write(",", io)?;
+        match self.stack.last() {
+            Some(c) if c.expected == Expected::ArrayItem => self.separator(c.needs_comma, sink, io),
+            _ => Ok(()),
         }
-        self.newline_indent(self.depth, sink, io)
     }
 
-    fn newline_indent(
+    fn separator(
         &self,
-        depth: usize,
+        separated: bool,
         sink: &mut OutputSink,
         io: &mut dyn CliIo,
     ) -> Result<(), CliError> {
+        if separated {
+            sink.write(",", io)?;
+        }
+        self.newline_indent(sink, io)
+    }
+
+    fn newline_indent(&self, sink: &mut OutputSink, io: &mut dyn CliIo) -> Result<(), CliError> {
         if self.indent == 0 {
             return Ok(());
         }
         sink.write("\n", io)?;
-        sink.write(&" ".repeat(depth * self.indent), io)
+        sink.write(&" ".repeat(self.stack.len() * self.indent), io)
     }
 
     fn value_complete(&mut self) {
-        match self.stack.last_mut() {
-            Some(Context::Object {
-                needs_comma,
-                expect_value,
-            }) => {
-                *expect_value = false;
-                *needs_comma = true;
+        if let Some(context) = self.stack.last_mut() {
+            context.needs_comma = true;
+            if context.expected != Expected::ArrayItem {
+                context.expected = Expected::ObjectKey;
             }
-            Some(Context::Array { needs_comma }) => *needs_comma = true,
-            None => {}
         }
     }
 }

@@ -149,52 +149,22 @@ fn toonl_tagged_row_prefix(
 }
 
 fn ensure_continuation_matches(
-    current: Option<&ToonlSegment>,
+    current: Option<(char, &str)>,
     header: &ToonlHeaderLine,
     line_number: usize,
 ) -> Result<(), ToonlError> {
-    let Some(segment) = current else {
-        return Err(toonl_error(
-            line_number,
-            "continuation header before header",
-        ));
-    };
-    if segment.delimiter != header.delimiter || segment.header_fields != header.header_fields {
-        return Err(toonl_error(line_number, "continuation header mismatch"));
-    }
-    Ok(())
-}
-
-fn ensure_open_continuation_matches(
-    current: Option<&OpenToonlSegment>,
-    header: &ToonlHeaderLine,
-    line_number: usize,
-) -> Result<(), ToonlError> {
-    let Some(segment) = current else {
-        return Err(toonl_error(
-            line_number,
-            "continuation header before header",
-        ));
-    };
-    if segment.delimiter != header.delimiter || segment.header_fields != header.header_fields {
+    let (delimiter, fields) = current
+        .ok_or_else(|| toonl_error(line_number, "continuation header before header"))?;
+    if delimiter != header.delimiter || fields != header.header_fields {
         return Err(toonl_error(line_number, "continuation header mismatch"));
     }
     Ok(())
 }
 
 fn toonl_header_text(delimiter: char, header_fields: &str, continuation: bool) -> String {
-    let mut output = String::new();
-    output.push('[');
-    if continuation {
-        output.push('~');
-    }
-    if delimiter != DOCUMENT_DELIMITER {
-        output.push(delimiter);
-    }
-    output.push_str("]{");
-    output.push_str(header_fields);
-    output.push_str("}:\n");
-    output
+    let marker = if continuation { "~" } else { "" };
+    let prefix = delimiter_prefix_text(delimiter);
+    format!("[{marker}{prefix}]{{{header_fields}}}:\n")
 }
 
 fn tagged_toonl_header_text(tag: &str, header_fields: &str) -> String {
@@ -235,14 +205,29 @@ fn validate_continuation_cadence(cadence: Option<usize>) -> Result<(), ToonlErro
     Ok(())
 }
 
-fn continuation_due(
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct ToonlCadence {
     every_rows: Option<usize>,
-    rows_since: usize,
     every_bytes: Option<usize>,
-    bytes_since: usize,
-) -> bool {
-    every_rows.is_some_and(|rows| rows_since >= rows)
-        || every_bytes.is_some_and(|bytes| bytes_since >= bytes)
+    rows: usize,
+    bytes: usize,
+}
+
+impl ToonlCadence {
+    fn due(&self) -> bool {
+        self.every_rows.is_some_and(|limit| self.rows >= limit)
+            || self.every_bytes.is_some_and(|limit| self.bytes >= limit)
+    }
+
+    fn reset(&mut self) {
+        self.rows = 0;
+        self.bytes = 0;
+    }
+
+    fn advance(&mut self, bytes: usize) {
+        self.rows += 1;
+        self.bytes += bytes;
+    }
 }
 
 fn toonl_trailer_count(line: &str, line_number: usize) -> Result<Option<usize>, ToonlError> {
@@ -462,13 +447,7 @@ fn parse_toonl_key(value: &str, line: usize) -> Result<String, ParseError> {
         return parse_toonl_quoted(value, line);
     }
     if value.contains('"') || value.contains(char::is_whitespace) {
-        return Err(ParseError::from(ParseErrorData {
-            line,
-            message: "expected non-empty field name",
-            limit: None,
-            column: None,
-            counts: None,
-        }));
+        return Err(stream_error(line, "expected non-empty field name"));
     }
     Ok(value.to_owned())
 }
@@ -542,23 +521,11 @@ fn parse_unicode_escape(digits: Option<&[u8]>, line: usize) -> Result<char, Pars
 
 /// A quoted token with no closing quote, worded like the upstream reference.
 fn unterminated_string(line: usize) -> ParseError {
-    ParseError::from(ParseErrorData {
-        line,
-        message: "unterminated string: missing closing quote",
-        limit: None,
-        column: None,
-        counts: None,
-    })
+    stream_error(line, "unterminated string: missing closing quote")
 }
 
 fn invalid_quoted_string(line: usize) -> ParseError {
-    ParseError::from(ParseErrorData {
-        line,
-        message: "invalid quoted string",
-        limit: None,
-        column: None,
-        counts: None,
-    })
+    stream_error(line, "invalid quoted string")
 }
 
 /// Splits on unquoted occurrences of `delimiter`, preserving empty tokens (§11.2).
