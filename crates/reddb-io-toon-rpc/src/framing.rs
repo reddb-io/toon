@@ -70,10 +70,29 @@ impl FrameDecoder {
         if let Some(failure) = &self.failure {
             return Err(failure.clone());
         }
-        self.buffer.extend_from_slice(chunk);
+        let buffered = !self.buffer.is_empty();
+        let input = if buffered {
+            self.buffer.extend_from_slice(chunk);
+            &self.buffer[..]
+        } else {
+            chunk
+        };
         let mut documents = Vec::new();
-        while let Some(document) = self.take_frame()? {
-            documents.push(document);
+        let mut offset = 0;
+        while offset < input.len() {
+            match Self::read_frame(&input[offset..], self.max_frame_bytes) {
+                Ok(Some((document, consumed))) => {
+                    documents.push(document.to_vec());
+                    offset += consumed;
+                }
+                Ok(None) => break,
+                Err(reason) => return Err(self.fail(reason)),
+            }
+        }
+        if buffered {
+            self.buffer.drain(..offset);
+        } else {
+            self.buffer.extend_from_slice(&chunk[offset..]);
         }
         Ok(documents)
     }
@@ -94,46 +113,41 @@ impl FrameDecoder {
         Ok(())
     }
 
-    fn take_frame(&mut self) -> Result<Option<Vec<u8>>, FramingError> {
-        let Some(header_end) = self.buffer.iter().position(|&byte| byte == LF) else {
-            if self.buffer.len() > MAX_LENGTH_DIGITS {
-                return Err(self.fail("frame length header is not terminated"));
+    fn read_frame(input: &[u8], limit: usize) -> Result<Option<(&[u8], usize)>, &'static str> {
+        let Some(header_end) = input.iter().position(|&byte| byte == LF) else {
+            if input.len() > MAX_LENGTH_DIGITS {
+                return Err("frame length header is not terminated");
             }
             return Ok(None);
         };
         if header_end == 0 {
-            return Err(self.fail("frame length is empty"));
+            return Err("frame length is empty");
         }
         if header_end > MAX_LENGTH_DIGITS {
-            return Err(self.fail("frame length header is too long"));
+            return Err("frame length header is too long");
         }
-        let header = &self.buffer[..header_end];
+        let header = &input[..header_end];
         if !header.iter().all(u8::is_ascii_digit) {
-            return Err(self.fail("frame length is not a decimal integer"));
+            return Err("frame length is not a decimal integer");
         }
         if header_end > 1 && header[0] == b'0' {
-            return Err(self.fail("frame length has a leading zero"));
+            return Err("frame length has a leading zero");
         }
         let length = header
             .iter()
             .fold(0u64, |length, &digit| length * 10 + u64::from(digit - b'0'));
-        let Some(length) = usize::try_from(length)
+        let frame_end = usize::try_from(length)
             .ok()
-            .filter(|&length| length <= self.max_frame_bytes)
-        else {
-            return Err(self.fail("frame payload exceeds the size limit"));
-        };
-
-        let frame_end = header_end + 1 + length;
-        if self.buffer.len() <= frame_end {
+            .filter(|&length| length <= limit)
+            .and_then(|length| length.checked_add(header_end + 1))
+            .ok_or("frame payload exceeds the size limit")?;
+        if input.len() <= frame_end {
             return Ok(None);
         }
-        if self.buffer[frame_end] != LF {
-            return Err(self.fail("frame payload is not terminated"));
+        if input[frame_end] != LF {
+            return Err("frame payload is not terminated");
         }
-        let document = self.buffer[header_end + 1..frame_end].to_vec();
-        self.buffer.drain(..=frame_end);
-        Ok(Some(document))
+        Ok(Some((&input[header_end + 1..frame_end], frame_end + 1)))
     }
 
     fn fail(&mut self, detail: &str) -> FramingError {
@@ -200,5 +214,49 @@ mod tests {
             decoder.finish(),
             Err(FramingError("stream ended inside a frame".into()))
         );
+    }
+
+    #[test]
+    fn decodes_packed_frames_with_a_fragmented_tail() {
+        let mut expected: Vec<Vec<u8>> = (0..2048)
+            .map(|i| {
+                if i % 19 == 0 {
+                    vec![]
+                } else {
+                    format!("id: {i}\nresult: 🦀{}", "x".repeat(i % 257)).into_bytes()
+                }
+            })
+            .collect();
+        expected.push(vec![b'z'; 256 * 1024]);
+        let mut stream = expected
+            .iter()
+            .flat_map(|doc| encode_frame(doc))
+            .collect::<Vec<_>>();
+        let mut decoder = FrameDecoder::new();
+        let mut received = Vec::new();
+        let mut offset = 0;
+        for size in [1, 3, 8192, 17, 65536, 256].into_iter().cycle() {
+            let end = stream.len().min(offset + size);
+            received.extend(decoder.push(&stream[offset..end]).unwrap());
+            stream[offset..end].fill(0);
+            assert!(decoder.push(&[]).unwrap().is_empty());
+            if end == stream.len() {
+                break;
+            }
+            offset = end;
+        }
+        decoder.finish().unwrap();
+        assert_eq!(received, expected);
+    }
+
+    #[test]
+    fn checks_the_limit_after_a_packed_prefix_and_split_header() {
+        let mut decoder = FrameDecoder::with_max_frame_bytes(12);
+        assert_eq!(decoder.push(b"1\nx\n0\n\n1").unwrap(), [vec![b'x'], vec![]]);
+        assert!(decoder.has_partial_frame());
+        let failure = decoder.push(b"3\n").unwrap_err();
+        assert!(failure.0.contains("size limit"));
+        assert_eq!(decoder.finish(), Err(failure.clone()));
+        assert_eq!(decoder.push(b"0\n\n"), Err(failure));
     }
 }

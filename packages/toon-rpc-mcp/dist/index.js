@@ -3,12 +3,12 @@
  *
  * MCP is JSON-RPC 2.0, not TOON-RPC: messages are JSON objects, IDs are
  * strings or numbers (never null), params are objects, and this revision has
- * no batching. The server implements the lifecycle (`initialize`, then the
- * `notifications/initialized` notification; only `initialize` and `ping` are
- * answered before `initialize`, and every feature request after it) and the
+ * no batching. The server implements the lifecycle: before `initialize` only
+ * `ping` is answered, and feature requests are accepted once `initialize` is
+ * (the client's `notifications/initialized` needs no answer). It serves the
  * tools, resources and prompts features for whichever of them the service
- * provides. TOON appears only as an optional encoding of
- * text content (`toonContent`), which a model reads like any other text.
+ * provides. TOON appears only as an optional encoding of text content
+ * (`toonContent`), which a model reads like any other text.
  *
  * `handleMessage` answers one decoded message; `handleLine` answers one line
  * of the newline-delimited stdio transport (see `./stdio`).

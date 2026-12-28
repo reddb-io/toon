@@ -48,16 +48,28 @@ export class Server {
         if (entries.length > this.maxBatchLength) {
             return encodeResponse(invalidRequest('batch too large'));
         }
+        if (!isBatch) {
+            const response = await this.dispatchEntry(value);
+            if (response === undefined)
+                return new Uint8Array(0);
+            const snapshot = snapshotResponse(response) ?? internalError(response.id);
+            try {
+                return encodeResponse(snapshot);
+            }
+            catch {
+                return encodeResponse(internalError(response.id));
+            }
+        }
         const responses = [];
         for (const entry of entries) {
             const response = await this.dispatchEntry(entry);
             if (response !== undefined)
-                responses.push(preflightToonResponse(response, isBatch));
+                responses.push(preflightBatchEntry(response));
         }
         // All entries were notifications — nothing goes back on the wire.
         if (responses.length === 0)
             return new Uint8Array(0);
-        return isBatch ? encodeToonBatch(responses) : encodeResponse(responses[0]);
+        return encodeToonBatch(responses);
     }
     /**
      * Dispatch one already-parsed request entry.
@@ -160,11 +172,11 @@ function isHandlerErrorCode(code) {
         code < -32768 ||
         code > -32000);
 }
-function preflightToonResponse(response, batch) {
+function preflightBatchEntry(response) {
     const snapshot = snapshotResponse(response);
     if (snapshot !== undefined) {
         try {
-            encode((batch ? toonBatchProbe(snapshot) : snapshot));
+            encode(toonBatchProbe(snapshot));
             return snapshot;
         }
         catch {
@@ -172,7 +184,7 @@ function preflightToonResponse(response, batch) {
         }
     }
     const fallback = snapshotResponse(internalError(response.id));
-    encode((batch ? toonBatchProbe(fallback) : fallback));
+    encode(toonBatchProbe(fallback));
     return fallback;
 }
 function toonBatchProbe(response) {

@@ -106,7 +106,7 @@ export class TcpTransport implements DuplexTransport {
 
       socket.on('data', (chunk: Buffer) => {
         try {
-          for (const document of this.decoder.push(new Uint8Array(chunk))) {
+          for (const document of this.decoder.push(chunk)) {
             this.documents.push(document);
           }
         } catch (error) {

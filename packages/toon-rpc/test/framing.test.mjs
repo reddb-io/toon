@@ -94,3 +94,35 @@ test('finish rejects a stream that ends inside a frame', () => {
   clean.push(encodeFrame(encoder.encode('done')));
   clean.finish();
 });
+
+test('packed frames and fragmented tails survive reuse of the input buffer', () => {
+  const expected = Array.from({ length: 2048 }, (_, i) =>
+    i % 19 === 0 ? '' : 'id: ' + i + '\nresult: 🦀' + 'x'.repeat(i % 257)
+  );
+  expected.push('z'.repeat(256 * 1024));
+  const stream = Buffer.concat(expected.map((s) => encodeFrame(encoder.encode(s))));
+  const decoder = new FrameDecoder();
+  const actual = [];
+  let offset = 0;
+  for (let i = 0; offset < stream.length; i++) {
+    const size = [1, 3, 8192, 17, 65536, 256][i % 6];
+    const input = stream.subarray(offset, offset + size);
+    actual.push(...decoder.push(input));
+    input.fill(0);
+    assert.deepEqual(decoder.push(Buffer.alloc(0)), []);
+    offset += size;
+  }
+  decoder.finish();
+  assert.equal(decoder.hasPartialFrame, false);
+  assert.deepEqual(actual.map(text), expected);
+});
+
+test('a split invalid header after valid frames poisons the stream', () => {
+  const decoder = new FrameDecoder({ maxFrameBytes: 12 });
+  const first = decoder.push(Buffer.from('1\nx\n0\n\n1'));
+  assert.deepEqual(first.map(text), ['x', '']);
+  assert.ok(decoder.hasPartialFrame);
+  assert.throws(() => decoder.push(Buffer.from('3\n')), /size limit/);
+  assert.throws(() => decoder.finish(), /size limit/);
+  assert.throws(() => decoder.push(Buffer.from('0\n\n')), /size limit/);
+});

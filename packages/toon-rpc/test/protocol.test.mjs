@@ -9,9 +9,19 @@ import {
   isParams,
   isRequestObject,
   isResponse,
+  isUnicodeScalarString,
   snapshotCoreValue,
   snapshotRequestObject,
 } from '../dist/index.js';
+
+test('Unicode scalar validation distinguishes full code points from unmatched UTF-16 units', () => {
+  const text = 'z'.repeat(4096) + '\uD800\uDC00🦀\uDBFF\uDFFF';
+  assert.ok(isUnicodeScalarString(text));
+  for (const invalid of ['\uD800', '\uDC00', '\uDFFF\uDBFF', '\uD800\uD800\uDC00']) {
+    assert.equal(isUnicodeScalarString(text + invalid + text), false);
+    assert.equal(snapshotRequestObject({ toonrpc: '1.0', method: 'tools/call', params: [invalid] }), undefined);
+  }
+});
 
 test('core values enforce finite numbers, recursively safe integers and supported host shapes', () => {
   assert.equal(isCoreValue({ nested: [null, true, 'text', 1.5, Number.MAX_SAFE_INTEGER] }), true);

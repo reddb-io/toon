@@ -6,7 +6,7 @@
 // release can publish it.
 
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +24,7 @@ try {
       stdio: ['ignore', 'ignore', 'inherit'],
     });
   }
-  execFileSync('mkdir', ['-p', project]);
+  mkdirSync(project, { recursive: true });
   writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'rpc-smoke', private: true, type: 'module' }));
   const tarballs = readdirSync(packs).map((file) => join(packs, file));
   // The codec is a required peer as well as an explicit tarball. npm can

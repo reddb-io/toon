@@ -8,20 +8,9 @@ const ownKeys = Reflect.ownKeys;
 const objectPrototypeKeys = ownKeys(Object.prototype);
 // Configurable limits are part of the later protocol-limits slice.
 const MAX_SNAPSHOT_NODES = 25_000;
+const unpairedSurrogate = /[\uD800-\uDFFF]/u;
 export function isUnicodeScalarString(value) {
-    for (let index = 0; index < value.length; index += 1) {
-        const code = value.charCodeAt(index);
-        if (code >= 0xd800 && code <= 0xdbff) {
-            const next = value.charCodeAt(index + 1);
-            if (!(next >= 0xdc00 && next <= 0xdfff))
-                return false;
-            index += 1;
-        }
-        else if (code >= 0xdc00 && code <= 0xdfff) {
-            return false;
-        }
-    }
-    return true;
+    return !unpairedSurrogate.test(value);
 }
 function isCoreNumber(value) {
     return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value));
@@ -196,8 +185,9 @@ export function snapshotRequestObject(value) {
     if (!hasOwn(record, 'method') || typeof record.method !== 'string' || record.method.length === 0) {
         return undefined;
     }
-    if (hasOwn(record, 'params') && snapshotParams(record.params) === undefined)
+    if (hasOwn(record, 'params') && (record.params === null || typeof record.params !== 'object')) {
         return undefined;
+    }
     if (hasOwn(record, 'id') && !isId(record.id))
         return undefined;
     const envelope = {

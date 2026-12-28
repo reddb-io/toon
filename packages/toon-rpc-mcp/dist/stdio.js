@@ -18,25 +18,11 @@ export function serveStdio(service, options = {}) {
     const server = new McpServer(service);
     const inFlight = new Set();
     let buffer = '';
+    let bufferedBytes = 0;
     let stopped = false;
     const write = (line) => {
         if (!output.writableEnded)
             output.write(`${line}\n`);
-    };
-    const stop = (message) => {
-        stopped = true;
-        write(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message } }));
-        input.destroy();
-    };
-    const answer = (line) => {
-        if (inFlight.size >= maxInFlight)
-            return stop('Too many requests in flight');
-        const pending = server.handleLine(line).then((response) => {
-            if (response !== undefined)
-                write(response);
-        });
-        inFlight.add(pending);
-        void pending.finally(() => inFlight.delete(pending));
     };
     return new Promise((resolve) => {
         let finishing;
@@ -45,21 +31,49 @@ export function serveStdio(service, options = {}) {
                 await Promise.all(inFlight);
             output.end(resolve);
         })());
+        const stop = (message) => {
+            stopped = true;
+            write(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message } }));
+            input.destroy();
+            void finish();
+        };
+        const answer = (line) => {
+            if (inFlight.size >= maxInFlight)
+                return stop('Too many requests in flight');
+            const pending = server.handleLine(line).then((response) => {
+                if (response !== undefined)
+                    write(response);
+            });
+            inFlight.add(pending);
+            void pending.finally(() => inFlight.delete(pending));
+        };
+        let trailingHigh = false;
         input.setEncoding('utf8');
         input.on('data', (chunk) => {
             if (stopped)
                 return;
-            buffer += chunk;
-            for (let end = buffer.indexOf('\n'); end !== -1; end = buffer.indexOf('\n')) {
-                const line = buffer.slice(0, end).replace(/\r$/, '');
-                buffer = buffer.slice(end + 1);
+            let start = 0;
+            while (start < chunk.length) {
+                const end = chunk.indexOf('\n', start);
+                const part = chunk.slice(start, end < 0 ? chunk.length : end);
+                if (trailingHigh && /^[\uDC00-\uDFFF]/.test(part))
+                    bufferedBytes -= 2;
+                bufferedBytes += Buffer.byteLength(part);
+                trailingHigh = end < 0 && /[\uD800-\uDBFF]$/.test(part);
+                if (bufferedBytes > maxLine)
+                    return stop('Message exceeds the size limit');
+                buffer += part;
+                if (end < 0)
+                    return;
+                const line = buffer.replace(/\r$/, '');
+                buffer = '';
+                bufferedBytes = 0;
+                start = end + 1;
                 if (line.trim() !== '')
                     answer(line);
                 if (stopped)
                     return;
             }
-            if (buffer.length > maxLine)
-                stop('Message exceeds the size limit');
         });
         input.on('end', () => {
             if (!stopped && buffer.trim() !== '')

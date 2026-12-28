@@ -223,3 +223,41 @@ fn toon_results_carry_toon_text_and_structured_content() {
     assert_eq!(reddb_io_toon::decode(text).unwrap().to_json_value(), value);
     assert_eq!(serialized["structuredContent"], value);
 }
+
+#[tokio::test]
+async fn stdio_keeps_tool_ids_results_and_errors_across_buffer_boundaries() {
+    let mut messages = vec![serde_json::json!({
+        "jsonrpc": "2.0", "id": "init", "method": "initialize", "params": {}
+    })
+    .to_string()];
+    for id in 0..512 {
+        messages.push(
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {
+                    "name": if id % 17 == 0 {"fail"} else {"echo"},
+                    "arguments": {"text": format!("linha\n🦀 {id}")}
+                }
+            })
+            .to_string(),
+        );
+    }
+    let stream = messages.join("\r\n");
+    let server = McpServer::new(Fixture(fixture()));
+    let mut output = Vec::new();
+    serve_lines(&server, stream.as_bytes(), &mut output, 1024)
+        .await
+        .unwrap();
+    let text = std::str::from_utf8(&output).unwrap();
+    assert_eq!(text.lines().count(), 513);
+    for (id, line) in text.lines().skip(1).enumerate() {
+        let reply: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(reply["id"], id);
+        let expected = if id % 17 == 0 {
+            CallToolResult::error("boom")
+        } else {
+            CallToolResult::text(format!("linha\n🦀 {id}"))
+        };
+        assert_eq!(reply["result"], serde_json::to_value(expected).unwrap());
+    }
+}

@@ -44,8 +44,7 @@ export class StdioTransport implements DuplexTransport {
     if (this.started) return;
     this.started = true;
     this.input.on('data', (chunk: Buffer | string) => {
-      const bytes =
-        typeof chunk === 'string' ? new TextEncoder().encode(chunk) : new Uint8Array(chunk);
+      const bytes = typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk;
       try {
         for (const document of this.decoder.push(bytes)) {
           this.documents.push(document);

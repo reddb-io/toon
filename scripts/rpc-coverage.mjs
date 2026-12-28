@@ -42,7 +42,7 @@ if (!process.argv.includes('--ts-only')) {
   );
   for (const crate of RUST_CRATES) {
     const files = report.data[0].files.filter((file) =>
-      relative(root, file.filename).startsWith(`crates/${crate}/src/`)
+      relative(root, file.filename).replaceAll('\\', '/').startsWith(`crates/${crate}/src/`)
     );
     const sum = (key) => files.reduce((total, file) => total + file.summary.lines[key], 0);
     add(crate, sum('covered'), sum('count'));
@@ -67,7 +67,7 @@ for (const name of TS_PACKAGES) {
     let inDist = false;
     for (const line of readFileSync(lcov, 'utf8').split('\n')) {
       // Paths are relative to the package, where the tests ran.
-      if (line.startsWith('SF:')) inDist = relative(directory, resolve(directory, line.slice(3))).startsWith('dist/');
+      if (line.startsWith('SF:')) inDist = relative(directory, resolve(directory, line.slice(3))).replaceAll('\\', '/').startsWith('dist/');
       else if (inDist && line.startsWith('LF:')) total += Number(line.slice(3));
       else if (inDist && line.startsWith('LH:')) covered += Number(line.slice(3));
     }
@@ -81,7 +81,7 @@ let failed = false;
 console.log('| Component | Lines | Coverage | Floor |\n| --- | ---: | ---: | ---: |');
 for (const { component, covered, total, percent } of rows) {
   const floor = floors[component];
-  const below = floor !== undefined && percent < floor;
+  const below = total === 0 || (floor !== undefined && percent < floor);
   failed ||= below;
   console.log(
     `| ${component} | ${covered}/${total} | ${percent.toFixed(1)}% | ${floor === undefined ? 'report only' : `${floor}%`}${below ? ' **below**' : ''} |`

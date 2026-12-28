@@ -30,7 +30,8 @@ export interface FrameDecoderOptions {
     maxFrameBytes?: number;
 }
 export declare class FrameDecoder {
-    private buffer;
+    private buffer?;
+    private buffered;
     private failure;
     private readonly maxFrameBytes;
     constructor(options?: FrameDecoderOptions);
@@ -40,7 +41,8 @@ export declare class FrameDecoder {
     get hasPartialFrame(): boolean;
     /** Assert the stream ended cleanly on a frame boundary. */
     finish(): void;
-    private takeFrame;
+    private append;
+    private readLength;
     private fail;
 }
 //# sourceMappingURL=framing.d.ts.map
