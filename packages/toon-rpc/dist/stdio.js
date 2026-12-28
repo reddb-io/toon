@@ -7,68 +7,36 @@
  * streams are injectable for tests and for embedding a child process's
  * pipes; they default to this process's stdin/stdout.
  */
-import { FrameDecoder, encodeFrame } from './framing.js';
-import { DocumentQueue, abortError, asTransportError } from './internal.js';
-import { resolveLimits } from './limits.js';
+import { FramedQueue } from './framed-transport.js';
+import { asTransportError } from './internal.js';
 export class StdioTransport {
     kind = 'duplex';
+    documents;
     input;
     output;
-    documents;
-    decoder;
     started = false;
     closed = false;
-    failure;
     constructor(options = {}) {
+        this.documents = new FramedQueue(options.limits);
         this.input = options.input ?? process.stdin;
         this.output = options.output ?? process.stdout;
-        const limits = resolveLimits(options.limits);
-        this.documents = new DocumentQueue(limits.maxQueuedDocuments);
-        this.decoder = new FrameDecoder({ maxFrameBytes: limits.maxFrameBytes });
     }
     async open() {
         if (this.started)
             return;
         this.started = true;
         this.input.on('data', (chunk) => {
-            const bytes = typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk;
-            try {
-                for (const document of this.decoder.push(bytes)) {
-                    this.documents.push(document);
-                }
-            }
-            catch (error) {
-                this.failWith(asTransportError(error));
-            }
+            this.documents.read(typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk);
         });
-        this.input.on('error', (error) => this.failWith(asTransportError(error)));
-        this.input.on('end', () => {
-            try {
-                if (!this.failure)
-                    this.decoder.finish();
-                this.documents.end();
-            }
-            catch (error) {
-                this.failWith(asTransportError(error));
-            }
-        });
+        this.input.on('error', (error) => this.documents.failWith(asTransportError(error)));
+        this.input.on('end', () => this.documents.finish());
     }
     async send(document, options) {
         await this.open();
-        if (options?.signal?.aborted)
-            throw abortError();
-        if (this.failure)
-            throw this.failure;
+        this.documents.checkSend(options);
         if (this.closed)
             throw new Error('TOON-RPC stdio transport is closed');
-        await new Promise((resolve, reject) => {
-            this.output.write(encodeFrame(document), (error) => {
-                if (error)
-                    reject(asTransportError(error));
-                else
-                    resolve();
-            });
-        });
+        await this.documents.write(this.output, document);
     }
     receive(options) {
         void this.open();
@@ -80,10 +48,6 @@ export class StdioTransport {
         this.closed = true;
         this.documents.end();
         this.input.pause?.();
-    }
-    failWith(error) {
-        this.failure ??= error;
-        this.documents.fail(error);
     }
 }
 export function createStdioTransport(options = {}) {

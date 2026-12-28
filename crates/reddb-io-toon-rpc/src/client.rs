@@ -115,8 +115,7 @@ pub struct CallOptions {
 type Settle = oneshot::Sender<Result<Value, ClientError>>;
 
 struct State {
-    status: ClientStatus,
-    terminal: Option<ClientError>,
+    terminal: Option<(ClientStatus, ClientError)>,
     pending: HashMap<Id, Settle>,
     next_id: i64,
 }
@@ -180,7 +179,10 @@ impl Client {
     }
 
     pub fn status(&self) -> ClientStatus {
-        lock(&self.inner.state).status
+        lock(&self.inner.state)
+            .terminal
+            .as_ref()
+            .map_or(ClientStatus::Open, |(status, _)| *status)
     }
 
     pub fn pending_call_count(&self) -> usize {
@@ -217,7 +219,9 @@ impl Client {
             let _guard = guard;
             let (id, document, settled) = registration?;
             let exchange = async {
-                inner.transmit(&id, document).await;
+                if let Err(error) = inner.transmit(Some(&id), document).await {
+                    inner.reject(&id, error);
+                }
                 settled
                     .await
                     .unwrap_or_else(|_| Err(ClientError::Closed(CLOSED.into())))
@@ -234,23 +238,11 @@ impl Client {
     /// Send a notification. No response is expected; any that arrives is
     /// reported as an unknown-ID diagnostic.
     pub async fn notify(&self, method: &str, params: Params) -> Result<(), ClientError> {
-        self.inner.assert_open()?;
+        drop(self.inner.open_state()?);
         let notification = Notification::new(method.to_owned(), params);
         let document = crate::to_wire(&Message::Single(Call::Notification(notification)))
             .map_err(|error| ClientError::InvalidCall(error.to_string()))?;
-        match &self.inner.link {
-            Link::Duplex(transport) => transport.send(document).await.map_err(transport_failure),
-            Link::RequestResponse(transport) => {
-                let response = transport
-                    .request(document)
-                    .await
-                    .map_err(transport_failure)?;
-                if let Some(response) = response.filter(|response| !response.is_empty()) {
-                    self.inner.process(&response, Scope::Nothing);
-                }
-                Ok(())
-            }
-        }
+        self.inner.transmit(None, document).await
     }
 
     /// Close the client: every pending call is rejected, the receive task
@@ -278,7 +270,6 @@ impl Inner {
         Self {
             link,
             state: Mutex::new(State {
-                status: ClientStatus::Open,
                 terminal: None,
                 pending: HashMap::new(),
                 next_id: 0,
@@ -288,12 +279,12 @@ impl Inner {
         }
     }
 
-    fn assert_open(&self) -> Result<(), ClientError> {
+    fn open_state(&self) -> Result<std::sync::MutexGuard<'_, State>, ClientError> {
         let state = lock(&self.state);
-        match state.status {
-            ClientStatus::Open => Ok(()),
-            _ => Err(terminal_error(&state)),
+        if let Some((_, error)) = &state.terminal {
+            return Err(error.clone());
         }
+        Ok(state)
     }
 
     #[allow(clippy::type_complexity)]
@@ -303,37 +294,31 @@ impl Inner {
         params: Params,
         id: Option<Id>,
     ) -> Result<(Id, Vec<u8>, oneshot::Receiver<Result<Value, ClientError>>), ClientError> {
-        let mut state = lock(&self.state);
-        if state.status != ClientStatus::Open {
-            return Err(terminal_error(&state));
-        }
+        let mut state = self.open_state()?;
         if state.pending.len() >= self.options.max_pending_calls {
             return Err(ClientError::Limit(format!(
                 "{} calls are already pending",
                 self.options.max_pending_calls
             )));
         }
-        let id = match id {
-            Some(id) => {
-                if state.pending.contains_key(&id) {
-                    return Err(ClientError::InvalidCall(format!(
-                        "call ID is already pending: {id:?}"
-                    )));
-                }
-                id
+        let id = if let Some(id) = id {
+            if state.pending.contains_key(&id) {
+                return Err(ClientError::InvalidCall(format!(
+                    "call ID is already pending: {id:?}"
+                )));
             }
-            None => {
-                while state.pending.contains_key(&Id::Number(state.next_id)) {
-                    state.next_id += 1;
-                }
-                if state.next_id > MAX_SAFE_INTEGER {
-                    return Err(ClientError::InvalidCall(
-                        "numeric ID space exhausted".into(),
-                    ));
-                }
+            id
+        } else {
+            while state.pending.contains_key(&Id::Number(state.next_id)) {
                 state.next_id += 1;
-                Id::Number(state.next_id - 1)
             }
+            if state.next_id > MAX_SAFE_INTEGER {
+                return Err(ClientError::InvalidCall(
+                    "numeric ID space exhausted".into(),
+                ));
+            }
+            state.next_id += 1;
+            Id::Number(state.next_id - 1)
         };
         let request = Request::new(method.to_owned(), params, id.clone());
         let document = crate::to_wire(&Message::Single(Call::Request(request)))
@@ -343,31 +328,26 @@ impl Inner {
         Ok((id, document, settled))
     }
 
-    async fn transmit(&self, id: &Id, document: Vec<u8>) {
-        match &self.link {
+    async fn transmit(&self, id: Option<&Id>, document: Vec<u8>) -> Result<(), ClientError> {
+        let response = match &self.link {
             Link::Duplex(transport) => {
-                if let Err(error) = transport.send(document).await {
-                    self.reject(id, transport_failure(error));
-                }
+                return transport.send(document).await.map_err(transport_failure)
             }
-            Link::RequestResponse(transport) => match transport.request(document).await {
-                Err(error) => self.reject(id, transport_failure(error)),
-                Ok(Some(response)) if !response.is_empty() => {
-                    self.process(&response, Scope::Only(id));
-                    self.reject(
-                        id,
-                        ClientError::Protocol(
-                            "request/response document did not contain the matching response"
-                                .into(),
-                        ),
-                    );
-                }
-                Ok(_) => self.reject(
-                    id,
-                    ClientError::Protocol("request/response transport returned no response".into()),
-                ),
-            },
+            Link::RequestResponse(transport) => transport
+                .request(document)
+                .await
+                .map_err(transport_failure)?,
+        };
+        let message = if let Some(response) = response.filter(|response| !response.is_empty()) {
+            self.process(&response, id.map_or(Scope::Nothing, Scope::Only));
+            "request/response document did not contain the matching response"
+        } else {
+            "request/response transport returned no response"
+        };
+        if let Some(id) = id {
+            self.reject(id, ClientError::Protocol(message.into()));
         }
+        Ok(())
     }
 
     fn process(&self, document: &[u8], scope: Scope<'_>) {
@@ -437,11 +417,10 @@ impl Inner {
     fn terminate(&self, status: ClientStatus, error: ClientError) {
         let pending = {
             let mut state = lock(&self.state);
-            if state.status != ClientStatus::Open {
+            if state.terminal.is_some() {
                 return;
             }
-            state.status = status;
-            state.terminal = Some(error.clone());
+            state.terminal = Some((status, error.clone()));
             std::mem::take(&mut state.pending)
         };
         for settle in pending.into_values() {
@@ -485,13 +464,6 @@ async fn receive_loop(inner: Weak<Inner>, transport: Arc<dyn DuplexTransport>) {
             }
         }
     }
-}
-
-fn terminal_error(state: &State) -> ClientError {
-    state
-        .terminal
-        .clone()
-        .unwrap_or_else(|| ClientError::Closed(CLOSED.into()))
 }
 
 fn transport_failure(error: RpcError) -> ClientError {

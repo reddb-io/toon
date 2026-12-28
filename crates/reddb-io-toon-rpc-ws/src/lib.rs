@@ -5,17 +5,14 @@
 //! that produces no response (a notification) sends nothing back. Message and
 //! frame sizes are capped explicitly.
 
-use std::future::Future;
-use std::io;
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
 use reddb_io_toon_rpc::{
-    dispatch_document, serve_until, with_idle_timeout, Dispatcher, DuplexTransport, Limits,
-    RpcError, Shutdown, DEFAULT_MAX_FRAME_BYTES,
+    dispatch_document, with_idle_timeout, Dispatcher, DuplexTransport, Limits, RpcError, Shutdown,
+    DEFAULT_MAX_FRAME_BYTES,
 };
-use tokio::net::{TcpListener, TcpStream, ToSocketAddrs};
+use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
@@ -30,69 +27,29 @@ fn config(max_message_bytes: usize) -> WebSocketConfig {
     }
 }
 
-/// A WebSocket server bound to an address the caller chose.
-pub struct WsServer {
-    listener: TcpListener,
-    dispatcher: Dispatcher,
-    limits: Limits,
+reddb_io_toon_rpc::define_rpc_server! {
+    /// A WebSocket server bound to an address the caller chose.
+    WsServer(Dispatcher) {
+        new: std::convert::identity,
+        /// `max_frame_bytes` caps each message and frame.
+        with_limits: |dispatcher, _| dispatcher,
+        /// Serve until `signal` resolves, then let open connections answer the
+        /// message in hand and close with a close frame, within the grace period.
+        serve: serve_stream,
+    }
 }
 
-impl WsServer {
-    pub async fn bind(addr: impl ToSocketAddrs, dispatcher: Dispatcher) -> io::Result<Self> {
-        Ok(Self::from_listener(
-            TcpListener::bind(addr).await?,
-            dispatcher,
-        ))
-    }
-
-    pub fn from_listener(listener: TcpListener, dispatcher: Dispatcher) -> Self {
-        Self {
-            listener,
-            dispatcher,
-            limits: Limits::default(),
-        }
-    }
-
-    /// `max_frame_bytes` caps each message and frame.
-    pub fn with_limits(mut self, limits: Limits) -> Self {
-        self.limits = limits;
-        self
-    }
-
-    pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.listener.local_addr()
-    }
-
-    /// Serve until accepting fails.
-    pub async fn serve(self) -> io::Result<()> {
-        self.serve_with_shutdown(std::future::pending()).await
-    }
-
-    /// Serve until `signal` resolves, then let open connections answer the
-    /// message in hand and close with a close frame, within the grace period.
-    pub async fn serve_with_shutdown(self, signal: impl Future<Output = ()>) -> io::Result<()> {
-        let limits = self.limits;
-        let dispatcher = self
-            .dispatcher
-            .with_max_batch_length(limits.max_batch_length);
-        let listener = self.listener;
-        serve_until(
-            limits.max_connections,
-            limits.shutdown_grace,
-            || async { listener.accept().await.map(|(stream, _)| stream) },
-            |stream: TcpStream, shutdown| {
-                let (dispatcher, limits) = (dispatcher.clone(), limits.clone());
-                async move {
-                    let config = Some(config(limits.max_frame_bytes));
-                    let handshake = tokio_tungstenite::accept_async_with_config(stream, config);
-                    if let Ok(Ok(ws)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await {
-                        serve_connection(ws, &dispatcher, &limits, shutdown).await;
-                    }
-                }
-            },
-            signal,
-        )
-        .await
+async fn serve_stream(
+    stream: TcpStream,
+    dispatcher: Dispatcher,
+    limits: Limits,
+    shutdown: Shutdown,
+) {
+    let dispatcher = dispatcher.with_max_batch_length(limits.max_batch_length);
+    let config = Some(config(limits.max_frame_bytes));
+    let handshake = tokio_tungstenite::accept_async_with_config(stream, config);
+    if let Ok(Ok(ws)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await {
+        serve_connection(ws, &dispatcher, &limits, shutdown).await;
     }
 }
 

@@ -80,23 +80,19 @@ impl RunStore {
     }
 
     fn evict_one(&mut self) {
-        let victim = self
+        let index = self
             .order
             .iter()
-            .find(|id| {
+            .position(|id| {
                 self.runs
-                    .get(*id)
+                    .get(id)
                     .is_some_and(|run| is_terminal(&run.status))
             })
-            .or_else(|| self.order.front())
-            .cloned();
-        match victim {
-            Some(id) => {
-                self.remove(&id);
-            }
-            None => {
-                self.runs.clear();
-            }
+            .unwrap_or(0);
+        if let Some(id) = self.order.remove(index) {
+            self.runs.remove(&id);
+        } else {
+            self.runs.clear();
         }
     }
 }

@@ -18,19 +18,16 @@ export interface StdioTransportOptions {
 }
 export declare class StdioTransport implements DuplexTransport {
     readonly kind: "duplex";
+    private readonly documents;
     private readonly input;
     private readonly output;
-    private readonly documents;
-    private readonly decoder;
     private started;
     private closed;
-    private failure;
     constructor(options?: StdioTransportOptions);
     open(): Promise<void>;
     send(document: Uint8Array, options?: TransportOperationOptions): Promise<void>;
     receive(options?: TransportOperationOptions): AsyncIterable<Uint8Array>;
     close(): Promise<void>;
-    private failWith;
 }
 export declare function createStdioTransport(options?: StdioTransportOptions): StdioTransport;
 //# sourceMappingURL=stdio.d.ts.map

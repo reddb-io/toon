@@ -13,8 +13,7 @@
 
 import type { DuplexTransport, TransportOperationOptions } from './transport.js';
 import { TOON_RPC_CONTENT_TYPE } from './http.js';
-import { DocumentQueue, abortError, asTransportError, raceSignal } from './internal.js';
-import { resolveLimits } from './limits.js';
+import { TransportQueue, abortError, asTransportError } from './internal.js';
 import type { Limits } from './limits.js';
 
 export interface SseTransportOptions {
@@ -41,37 +40,34 @@ export class SseTransportError extends Error {
 
 export class SseTransport implements DuplexTransport {
   readonly kind = 'duplex' as const;
+  private readonly documents: TransportQueue;
   private readonly url: string;
   private readonly postUrl: string;
   private readonly headers: Record<string, string>;
   private readonly fetchImpl: typeof fetch;
-  private readonly documents: DocumentQueue;
-  private readonly maxEventBytes: number;
   private readonly lifetime = new AbortController();
-  private openPromise: Promise<void> | undefined;
   private pumpPromise: Promise<void> | undefined;
   private closed = false;
-  private failure: Error | undefined;
 
   constructor(options: SseTransportOptions) {
+    this.documents = new TransportQueue(options.limits);
     this.url = String(options.url);
     this.postUrl = String(options.postUrl ?? options.url);
     this.headers = { ...options.headers };
     this.fetchImpl = options.fetch ?? fetch;
-    const limits = resolveLimits(options.limits);
-    this.documents = new DocumentQueue(limits.maxQueuedDocuments);
-    this.maxEventBytes = limits.maxFrameBytes;
   }
 
   open(options?: TransportOperationOptions): Promise<void> {
-    this.openPromise ??= raceSignal(this.connect(), options?.signal);
-    return this.openPromise;
+    return this.documents.open(() => this.connect(), options);
+  }
+
+  receive(options?: TransportOperationOptions): AsyncIterable<Uint8Array> {
+    return this.documents.iterate(options);
   }
 
   async send(document: Uint8Array, options?: TransportOperationOptions): Promise<void> {
     await this.open(options);
-    if (options?.signal?.aborted || this.lifetime.signal.aborted) throw abortError();
-    if (this.failure) throw this.failure;
+    this.documents.checkSend(options, this.lifetime.signal);
     const response = await this.fetchImpl(this.postUrl, {
       method: 'POST',
       body: document as unknown as BodyInit,
@@ -82,10 +78,6 @@ export class SseTransport implements DuplexTransport {
     if (!response.ok) {
       throw new SseTransportError(response.status, response.statusText ?? '');
     }
-  }
-
-  receive(options?: TransportOperationOptions): AsyncIterable<Uint8Array> {
-    return this.documents.iterate(options);
   }
 
   async close(): Promise<void> {
@@ -114,7 +106,7 @@ export class SseTransport implements DuplexTransport {
     const reader = body.getReader();
     const parser = new SseEventParser((data) => {
       this.documents.push(new TextEncoder().encode(data));
-    }, this.maxEventBytes);
+    }, this.documents.limits.maxFrameBytes);
     try {
       for (;;) {
         const { done, value } = await reader.read();
@@ -127,8 +119,7 @@ export class SseTransport implements DuplexTransport {
         this.documents.end();
         return;
       }
-      this.failure ??= asTransportError(error);
-      this.documents.fail(this.failure);
+      this.documents.failWith(asTransportError(error));
     }
   }
 }
@@ -142,7 +133,6 @@ class SseEventParser {
   private readonly decoder = new TextDecoder('utf-8');
   private buffer = '';
   private dataLines: string[] = [];
-  private hasData = false;
 
   private pendingLength = 0;
 
@@ -171,20 +161,15 @@ class SseEventParser {
 
   private processLine(line: string): void {
     if (line === '') {
-      if (this.hasData) this.onEvent(this.dataLines.join('\n'));
+      if (this.dataLines.length) this.onEvent(this.dataLines.join('\n'));
       this.dataLines = [];
-      this.hasData = false;
       this.pendingLength = 0;
       return;
     }
-    if (line.startsWith(':')) return;
-    const colon = line.indexOf(':');
-    const field = colon === -1 ? line : line.slice(0, colon);
-    if (field !== 'data') return;
-    let value = colon === -1 ? '' : line.slice(colon + 1);
+    if (line !== 'data' && !line.startsWith('data:')) return;
+    let value = line.slice(5);
     if (value.startsWith(' ')) value = value.slice(1);
     this.dataLines.push(value);
-    this.hasData = true;
     this.pendingLength += value.length + 1;
     if (this.pendingLength > this.maxEventBytes) {
       throw new Error('TOON-RPC SSE event exceeds the size limit');

@@ -1,5 +1,5 @@
 import type { TransportOperationOptions } from './transport.js';
-import { DEFAULT_LIMITS } from './limits.js';
+import { DEFAULT_LIMITS, resolveLimits, type Limits } from './limits.js';
 
 /**
  * Single-consumer document queue backing every duplex transport's receive
@@ -34,26 +34,18 @@ export class DocumentQueue {
   }
 
   /** End the stream cleanly; queued documents are still delivered first. */
-  end(): void {
+  end(error?: Error): void {
     if (this.ended) return;
     this.ended = true;
-    if (this.waiter && this.items.length === 0) {
-      const waiter = this.waiter;
-      this.waiter = undefined;
-      waiter.resolve({ value: undefined, done: true });
-    }
+    this.failure = error;
+    if (error) this.waiter?.reject(error);
+    else this.waiter?.resolve({ value: undefined, done: true });
+    this.waiter = undefined;
   }
 
   /** Fail the stream; queued documents are still delivered first. */
   fail(error: Error): void {
-    if (this.ended) return;
-    this.ended = true;
-    this.failure = error;
-    if (this.waiter && this.items.length === 0) {
-      const waiter = this.waiter;
-      this.waiter = undefined;
-      waiter.reject(error);
-    }
+    this.end(error);
   }
 
   /**
@@ -67,32 +59,27 @@ export class DocumentQueue {
     this.consumed = true;
     const signal = options?.signal;
 
+    const done = { value: undefined, done: true } as const;
+    const cancel = () => {
+      this.waiter?.resolve(done);
+      this.waiter = undefined;
+    };
     const next = (): Promise<IteratorResult<Uint8Array>> => {
-      if (signal?.aborted) return Promise.resolve({ value: undefined, done: true });
+      if (signal?.aborted) return Promise.resolve(done);
       const queued = this.items.shift();
       if (queued !== undefined) return Promise.resolve({ value: queued, done: false });
       if (this.failure) return Promise.reject(this.failure);
-      if (this.ended) return Promise.resolve({ value: undefined, done: true });
+      if (this.ended) return Promise.resolve(done);
       return new Promise<IteratorResult<Uint8Array>>((resolve, reject) => {
         this.waiter = { resolve, reject };
-        signal?.addEventListener(
-          'abort',
-          () => {
-            if (this.waiter) {
-              const waiter = this.waiter;
-              this.waiter = undefined;
-              waiter.resolve({ value: undefined, done: true });
-            }
-          },
-          { once: true }
-        );
+        signal?.addEventListener('abort', cancel, { once: true });
       });
     };
 
     return {
       [Symbol.asyncIterator]: () => ({
         next,
-        return: () => Promise.resolve({ value: undefined, done: true as const }),
+        return: () => Promise.resolve(done),
       }),
     };
   }
@@ -126,4 +113,30 @@ export function abortError(): Error {
 
 export function asTransportError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
+}
+
+export class TransportQueue extends DocumentQueue {
+  readonly limits: Limits;
+  error?: Error;
+  private opening?: Promise<void>;
+
+  constructor(overrides?: Partial<Limits>) {
+    const limits = resolveLimits(overrides);
+    super(limits.maxQueuedDocuments);
+    this.limits = limits;
+  }
+
+  open(connect: () => Promise<void>, options?: TransportOperationOptions): Promise<void> {
+    return (this.opening ??= raceSignal(connect(), options?.signal));
+  }
+
+  checkSend(options?: TransportOperationOptions, lifetime?: AbortSignal): void {
+    if (options?.signal?.aborted || lifetime?.aborted) throw abortError();
+    if (this.error) throw this.error;
+  }
+
+  failWith(error: Error): void {
+    this.error ??= error;
+    this.fail(error);
+  }
 }

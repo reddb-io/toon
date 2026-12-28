@@ -22,8 +22,7 @@ impl Serialize for ErrorCode {
                     "server error offset must be between 0 and 99",
                 ));
             }
-            ErrorCode::Other(code) if !matches!(Self::from_code(*code), Some(ErrorCode::Other(mapped)) if mapped == *code) =>
-            {
+            ErrorCode::Other(code) if Self::from_code(*code) != Some(*self) => {
                 return Err(serde::ser::Error::custom(
                     "error code must use its canonical named variant",
                 ));
@@ -100,19 +99,16 @@ pub struct Error {
 
 impl<'de> Deserialize<'de> for Error {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = serde_json::Value::deserialize(deserializer)?;
-        let mut object = value
-            .as_object()
-            .cloned()
-            .ok_or_else(|| serde::de::Error::custom("error must be an object"))?;
+        let Value::Object(mut object) = Value::deserialize(deserializer)? else {
+            return Err(serde::de::Error::custom("error must be an object"));
+        };
         let code = object
             .remove("code")
             .ok_or_else(|| serde::de::Error::missing_field("code"))?;
         let code = serde_json::from_value(code).map_err(serde::de::Error::custom)?;
-        let message = object
-            .remove("message")
-            .and_then(|value| value.as_str().map(str::to_owned))
-            .ok_or_else(|| serde::de::Error::custom("error message must be a string"))?;
+        let Some(Value::String(message)) = object.remove("message") else {
+            return Err(serde::de::Error::custom("error message must be a string"));
+        };
         let data = object.remove("data");
 
         Ok(Self {
@@ -125,11 +121,7 @@ impl<'de> Deserialize<'de> for Error {
 
 impl Error {
     pub fn new(code: ErrorCode) -> Self {
-        Self {
-            code,
-            message: code.message().to_string(),
-            data: None,
-        }
+        Self::with_message(code, code.message())
     }
 
     pub fn with_message(code: ErrorCode, message: impl Into<String>) -> Self {
@@ -142,9 +134,8 @@ impl Error {
 
     pub fn with_data(code: ErrorCode, data: Value) -> Self {
         Self {
-            code,
-            message: code.message().to_string(),
             data: Some(data),
+            ..Self::new(code)
         }
     }
 }

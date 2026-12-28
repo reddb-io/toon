@@ -1,3 +1,4 @@
+import { StdioTransport } from '../dist/stdio.js';
 import { Client, RpcError } from '../dist/index.js';
 import type {
   CoreArray,
@@ -53,3 +54,16 @@ void coreValue;
 void params;
 void duplexClient;
 void requestClient;
+
+class Reader extends StdioTransport {
+  read() {
+    return this.receive()[Symbol.asyncIterator]().next();
+  }
+
+  finish(status: number) {
+    return status;
+  }
+}
+
+const reader: DuplexTransport = new Reader();
+void reader;

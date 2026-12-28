@@ -39,10 +39,7 @@ function detect(
 
   let text: string;
   try {
-    text =
-      typeof raw === 'string'
-        ? raw
-        : new TextDecoder('utf-8', { fatal: true }).decode(raw);
+    text = readText(raw);
   } catch {
     return { protocol: 'toonrpc' };
   }
@@ -51,11 +48,9 @@ function detect(
   if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return { protocol: 'toonrpc' };
   try {
     const value: unknown = JSON.parse(trimmed);
-    if (hasJsonRpcMember(value)) {
-      return {
-        protocol: 'jsonrpc',
-        cachedJson: { value },
-      };
+    const isRpc = (entry: unknown) => isObject(entry) && Object.hasOwn(entry, 'jsonrpc');
+    if (Array.isArray(value) ? value.some(isRpc) : isRpc(value)) {
+      return { protocol: 'jsonrpc', cachedJson: { value } };
     }
   } catch {
     // TOON never opens with `{`, so a broken `{` body came from a JSON
@@ -95,123 +90,71 @@ export class MultiRpc {
   ): Promise<Uint8Array> {
     let value: unknown;
     try {
-      if (cached) {
-        value = cached.value;
-      } else {
-        const text =
-          typeof raw === 'string'
-            ? raw
-            : new TextDecoder('utf-8', { fatal: true }).decode(raw);
-        value = JSON.parse(text);
-      }
+      value = cached ? cached.value : JSON.parse(readText(raw));
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Parse error';
-      return jsonBytes({
-        jsonrpc: JSONRPC_VERSION,
-        error: { code: -32700, message: `Parse error: ${message}` },
-        id: null,
-      });
+      return jsonError(-32700, `Parse error: ${message}`);
     }
 
     const isBatch = Array.isArray(value);
-    const entries: unknown[] = Array.isArray(value) ? value : [value];
-    if (entries.length === 0) {
-      return jsonBytes({
-        jsonrpc: JSONRPC_VERSION,
-        error: { code: -32600, message: 'Invalid Request: empty batch' },
-        id: null,
-      });
-    }
+    const entries: unknown[] = isBatch ? (value as unknown[]) : [value];
+    if (entries.length === 0) return jsonError(-32600, 'Invalid Request: empty batch');
     if (entries.length > this.server.maxBatchLength) {
-      return jsonBytes({
-        jsonrpc: JSONRPC_VERSION,
-        error: { code: -32600, message: 'Invalid Request: batch too large' },
-        id: null,
-      });
+      return jsonError(-32600, 'Invalid Request: batch too large');
     }
 
-    const responses: Array<{ value: JsonValue; encoded: string }> = [];
+    const responses: string[] = [];
     for (const entry of entries) {
-      const response = await this.dispatchJsonRpcEntry(entry);
-      if (response !== undefined) responses.push(response);
+      const snapshot = snapshotCoreValue(entry);
+      const response = await this.server.dispatchEntry(toToonEntry(snapshot));
+      if (response !== undefined) responses.push(preflightJsonResponse(response));
     }
-
-    if (responses.length === 0) return new Uint8Array(0);
-    return textBytes(
-      isBatch
-        ? `[${responses.map(({ encoded }) => encoded).join(',')}]`
-        : responses[0]!.encoded
-    );
-  }
-
-  private async dispatchJsonRpcEntry(
-    entry: unknown
-  ): Promise<{ value: JsonValue; encoded: string } | undefined> {
-    const snapshot = snapshotCoreValue(entry);
-    const dispatched = await this.server.dispatchEntry(
-      snapshot === undefined ? undefined : toToonEntry(snapshot)
-    );
-    if (dispatched === undefined) return undefined;
-
-    return preflightJsonResponse(dispatched);
+    if (!responses.length) return new Uint8Array(0);
+    return new TextEncoder().encode(isBatch ? `[${responses.join(',')}]` : responses[0]!);
   }
 }
 
-function hasJsonRpcMember(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(hasOwnJsonRpcMember);
-  return hasOwnJsonRpcMember(value);
+function readText(raw: Uint8Array | string): string {
+  return typeof raw === 'string' ? raw : new TextDecoder('utf-8', { fatal: true }).decode(raw);
 }
 
-function hasOwnJsonRpcMember(value: unknown): boolean {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    Object.prototype.hasOwnProperty.call(value, 'jsonrpc')
-  );
+function isObject(value: unknown): value is CoreObject {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function toToonEntry(entry: CoreValue): CoreValue {
-  if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return entry;
-  const record = entry as CoreObject;
-  const members: Array<[string, CoreValue]> = [];
-  if (
-    Object.prototype.hasOwnProperty.call(record, 'jsonrpc') &&
-    record.jsonrpc === JSONRPC_VERSION
-  ) {
-    members.push(['toonrpc', TOONRPC_VERSION]);
+function toToonEntry(entry: CoreValue | undefined): CoreValue | undefined {
+  if (!isObject(entry)) return entry;
+  const valid = Object.hasOwn(entry, 'jsonrpc') && entry.jsonrpc === JSONRPC_VERSION;
+  return translateEntry(entry, valid ? 'toonrpc' : undefined);
+}
+
+function translateEntry(entry: Message, protocol?: Protocol): Message {
+  const members: [string, CoreValue][] = [];
+  if (protocol) {
+    members.push(protocol === 'jsonrpc' ? ['jsonrpc', JSONRPC_VERSION] : ['toonrpc', TOONRPC_VERSION]);
   }
-  for (const [key, value] of Object.entries(record)) {
+  for (const [key, value] of Object.entries(entry)) {
     if (key !== 'jsonrpc' && key !== 'toonrpc') members.push([key, value]);
   }
-  return Object.fromEntries(members) as CoreObject;
+  return Object.fromEntries(members);
 }
 
-function toJsonResponse(response: Response): JsonValue {
-  const members = Object.entries(response).filter(([key]) => key !== 'toonrpc');
-  return Object.fromEntries([['jsonrpc', JSONRPC_VERSION], ...members]) as JsonValue;
-}
-
-function preflightJsonResponse(response: Response): { value: JsonValue; encoded: string } {
-  const value = toJsonResponse(response);
+function preflightJsonResponse(response: Response): string {
+  const { toonrpc: _, ...members } = response;
   try {
-    return { value, encoded: stringifyJson(value) };
+    return stringifyJson({ jsonrpc: JSONRPC_VERSION, ...members });
   } catch {
-    const fallback = toJsonResponse({
-      toonrpc: TOONRPC_VERSION,
+    return stringifyJson({
+      jsonrpc: JSONRPC_VERSION,
       error: { code: -32603, message: 'Internal error' },
       id: response.id,
     });
-    return { value: fallback, encoded: stringifyJson(fallback) };
   }
 }
 
-function jsonBytes(value: unknown): Uint8Array {
-  return textBytes(stringifyJson(value));
-}
-
-function textBytes(value: string): Uint8Array {
-  return new TextEncoder().encode(value);
+function jsonError(code: number, message: string): Uint8Array {
+  const error = { jsonrpc: JSONRPC_VERSION, error: { code, message }, id: null };
+  return new TextEncoder().encode(stringifyJson(error));
 }
 
 function stringifyJson(value: unknown): string {
@@ -222,10 +165,7 @@ function stringifyJson(value: unknown): string {
 
 /** Re-encode an already-parsed RPC message or batch in the named dialect. */
 export function encodeMessage(message: MessageDocument, protocol: Protocol): string {
-  const snapshot = snapshotMessageDocument(message);
-  const translated = isMessageBatch(snapshot)
-    ? snapshot.map((entry) => translateMessage(entry, protocol))
-    : translateMessage(snapshot, protocol);
+  const translated = translateDocument(message, protocol);
   return protocol === 'jsonrpc'
     ? JSON.stringify(translated)
     : encode(translated as unknown as JsonValue);
@@ -238,42 +178,17 @@ export function decodeMessage(frame: string): {
 } {
   const { protocol, cachedJson } = detect(frame);
   const raw: unknown = protocol === 'jsonrpc' ? cachedJson!.value : decode(frame);
-  const snapshot = snapshotMessageDocument(raw);
-  const message = isMessageBatch(snapshot)
-    ? snapshot.map((entry) => translateMessage(entry, 'jsonrpc'))
-    : translateMessage(snapshot, 'jsonrpc');
-  return { message, protocol };
+  return { message: translateDocument(raw, 'jsonrpc'), protocol };
 }
 
-function snapshotMessageDocument(value: unknown): MessageDocument {
+function translateDocument(value: unknown, protocol: Protocol): MessageDocument {
   const snapshot = snapshotCoreValue(value);
   if (snapshot === undefined) throw new TypeError('RPC message is not a core value');
-  const entries = Array.isArray(snapshot) ? snapshot : [snapshot];
-  if (
-    entries.some(
-      (entry) => entry === null || typeof entry !== 'object' || Array.isArray(entry)
-    )
-  ) {
-    throw new TypeError('RPC message entries must be objects');
-  }
-  return (Array.isArray(snapshot) ? entries : entries[0]!) as MessageDocument;
-}
-
-function isMessageBatch(message: MessageDocument): message is readonly Message[] {
-  return Array.isArray(message);
-}
-
-function translateMessage(message: Message, protocol: Protocol): Message {
-  const members: Array<[string, CoreValue]> = [
-    [
-      protocol === 'jsonrpc' ? 'jsonrpc' : 'toonrpc',
-      protocol === 'jsonrpc' ? JSONRPC_VERSION : TOONRPC_VERSION,
-    ],
-  ];
-  for (const [key, value] of Object.entries(message)) {
-    if (key !== 'jsonrpc' && key !== 'toonrpc') members.push([key, value]);
-  }
-  return Object.fromEntries(members) as Message;
+  const translate = (entry: CoreValue): Message => {
+    if (!isObject(entry)) throw new TypeError('RPC message entries must be objects');
+    return translateEntry(entry, protocol);
+  };
+  return Array.isArray(snapshot) ? snapshot.map(translate) : translate(snapshot);
 }
 
 export type { Id, Params };

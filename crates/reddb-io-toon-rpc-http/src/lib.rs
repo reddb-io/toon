@@ -7,9 +7,6 @@
 //! `packages/toon-rpc/src/http.ts`.
 
 use std::convert::Infallible;
-use std::future::Future;
-use std::io;
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -19,10 +16,12 @@ use hyper::body::{Body, Incoming};
 use hyper_util::client::legacy::{connect::HttpConnector, Client as HyperClient};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use reddb_io_toon_rpc::{
-    dispatch_document, serve_until, Dispatcher, Limits, RequestResponseTransport, RpcError,
-    Shutdown, DEFAULT_MAX_FRAME_BYTES,
+    dispatch_document, Dispatcher, Limits, RequestResponseTransport, RpcError, Shutdown,
+    DEFAULT_MAX_FRAME_BYTES,
 };
-use tokio::net::{TcpListener, TcpStream, ToSocketAddrs};
+#[cfg(test)]
+use tokio::net::TcpListener;
+use tokio::net::TcpStream;
 
 pub const TOON_RPC_CONTENT_TYPE: &str = "application/toon";
 
@@ -118,71 +117,28 @@ pub async fn serve_http_connection<S, B>(
     }
 }
 
-/// An HTTP/1.1 server bound to an address the caller chose.
-pub struct HttpServer {
-    listener: TcpListener,
-    service: HttpService,
-    limits: Limits,
+reddb_io_toon_rpc::define_rpc_server! {
+    /// An HTTP/1.1 server bound to an address the caller chose.
+    HttpServer(HttpService) {
+        new: HttpService::new,
+        /// Also applies `max_body_bytes` and `max_batch_length` to the service.
+        with_limits: |mut service: HttpService, limits: &Limits| {
+            service.max_body_bytes = limits.max_body_bytes;
+            service.dispatcher = service.dispatcher.with_max_batch_length(limits.max_batch_length);
+            service
+        },
+        /// Serve until `signal` resolves, then let open connections finish the
+        /// exchange in progress and close, within the shutdown grace period.
+        serve: serve_stream,
+    }
 }
 
-impl HttpServer {
-    pub async fn bind(addr: impl ToSocketAddrs, dispatcher: Dispatcher) -> io::Result<Self> {
-        let listener = TcpListener::bind(addr).await?;
-        Ok(Self::from_listener(listener, HttpService::new(dispatcher)))
-    }
-
-    pub fn from_listener(listener: TcpListener, service: HttpService) -> Self {
-        Self {
-            listener,
-            service,
-            limits: Limits::default(),
-        }
-    }
-
-    /// Also applies `max_body_bytes` and `max_batch_length` to the service.
-    pub fn with_limits(mut self, limits: Limits) -> Self {
-        self.service.max_body_bytes = limits.max_body_bytes;
-        self.service.dispatcher = self
-            .service
-            .dispatcher
-            .with_max_batch_length(limits.max_batch_length);
-        self.limits = limits;
-        self
-    }
-
-    pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.listener.local_addr()
-    }
-
-    /// Serve until accepting fails.
-    pub async fn serve(self) -> io::Result<()> {
-        self.serve_with_shutdown(std::future::pending()).await
-    }
-
-    /// Serve until `signal` resolves, then let open connections finish the
-    /// exchange in progress and close, within the shutdown grace period.
-    pub async fn serve_with_shutdown(self, signal: impl Future<Output = ()>) -> io::Result<()> {
-        let Self {
-            listener,
-            service,
-            limits,
-        } = self;
-        serve_until(
-            limits.max_connections,
-            limits.shutdown_grace,
-            || async { listener.accept().await.map(|(stream, _)| stream) },
-            |stream, shutdown| {
-                let service = service.clone();
-                let handler = hyper::service::service_fn(move |request: Request<Incoming>| {
-                    let service = service.clone();
-                    async move { Ok::<_, Infallible>(service.handle(request).await) }
-                });
-                serve_http_connection(stream, handler, limits.idle_timeout, shutdown)
-            },
-            signal,
-        )
-        .await
-    }
+async fn serve_stream(stream: TcpStream, service: HttpService, limits: Limits, shutdown: Shutdown) {
+    let handler = hyper::service::service_fn(move |request: Request<Incoming>| {
+        let service = service.clone();
+        async move { Ok::<_, Infallible>(service.handle(request).await) }
+    });
+    serve_http_connection(stream, handler, limits.idle_timeout, shutdown).await;
 }
 
 /// A request/response client transport over plain HTTP (`http://`), with

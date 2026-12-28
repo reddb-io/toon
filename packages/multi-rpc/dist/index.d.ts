@@ -24,7 +24,6 @@ export declare class MultiRpc {
         body: Uint8Array;
     }>;
     private handleJsonRpc;
-    private dispatchJsonRpcEntry;
 }
 /** Re-encode an already-parsed RPC message or batch in the named dialect. */
 export declare function encodeMessage(message: MessageDocument, protocol: Protocol): string;

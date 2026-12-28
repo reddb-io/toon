@@ -7,7 +7,8 @@ import {
   snapshotResponse,
 } from './protocol.js';
 import type { CoreValue, Id, Params, Response } from './protocol.js';
-import type { ClientTransport, TransportOperationOptions } from './transport.js';
+import type { ClientTransport } from './transport.js';
+import { asTransportError as asError } from './internal.js';
 import { RpcError } from './rpc-error.js';
 import { DEFAULT_LIMITS } from './limits.js';
 
@@ -180,12 +181,10 @@ export class Client {
       await operation.race(this.ensureOpen());
       this.assertOpen();
       if (this.transport.kind === 'duplex') {
-        await operation.race(
-          this.transport.send(document, operationOptions(operation.signal))
-        );
+        await operation.race(this.transport.send(document, { signal: operation.signal }));
       } else {
         const response = await operation.race(
-          this.transport.request(document, operationOptions(operation.signal))
+          this.transport.request(document, { signal: operation.signal })
         );
         if (response && response.length > 0) this.processDocument(response, {});
       }
@@ -196,9 +195,7 @@ export class Client {
 
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
-    if (this.state !== 'closed' && this.state !== 'failed') {
-      this.terminate('closed', new ClientClosedError());
-    }
+    this.terminate('closed', new ClientClosedError());
     this.closePromise = (async () => {
       const [transportResult, receiveResult] = await Promise.allSettled([
         this.closeTransport(),
@@ -217,14 +214,11 @@ export class Client {
       if (!pending) return;
       this.assertOpen();
       if (this.transport.kind === 'duplex') {
-        await this.transport.send(document, operationOptions(pending.controller.signal));
+        await this.transport.send(document, { signal: pending.controller.signal });
         return;
       }
 
-      const response = await this.transport.request(
-        document,
-        operationOptions(pending.controller.signal)
-      );
+      const response = await this.transport.request(document, { signal: pending.controller.signal });
       if (!this.pending.has(id)) return;
       if (!response || response.length === 0) {
         this.rejectPending(id, new ClientProtocolError('Request/response transport returned no response'));
@@ -244,9 +238,7 @@ export class Client {
 
   private ensureOpen(): Promise<void> {
     if (this.state === 'open') return Promise.resolve();
-    if (this.state === 'closed' || this.state === 'failed') {
-      return Promise.reject(this.terminalError ?? new ClientClosedError());
-    }
+    if (this.terminalError) return Promise.reject(this.terminalError);
     if (this.startPromise) return this.startPromise;
 
     this.state = 'opening';
@@ -264,7 +256,7 @@ export class Client {
         }
       } catch (error) {
         const failure = asError(error);
-        if (this.state !== 'closed' && this.state !== 'failed') this.terminate('failed', failure);
+        this.terminate('failed', failure);
         throw failure;
       }
     })();
@@ -278,11 +270,9 @@ export class Client {
         if (this.state !== 'open') return;
         this.processDocument(document);
       }
-      if (this.state === 'open') {
-        this.terminate('closed', new ClientClosedError('TOON-RPC transport closed'));
-      }
+      this.terminate('closed', new ClientClosedError('TOON-RPC transport closed'));
     } catch (error) {
-      if (this.state === 'open') this.terminate('failed', asError(error));
+      this.terminate('failed', asError(error));
     }
   }
 
@@ -298,18 +288,11 @@ export class Client {
 
     if (!Array.isArray(value)) {
       const response = snapshotResponse(value);
-      if (!response) {
-        this.diagnostic({ reason: 'invalid-response' });
-        return;
-      }
-      this.settleResponse(response, undefined, scope);
+      if (response) this.settleResponse(response, undefined, scope);
+      else this.diagnostic({ reason: 'invalid-response' });
       return;
     }
-    if (value.length === 0) {
-      this.diagnostic({ reason: 'invalid-response' });
-      return;
-    }
-
+    if (!value.length) return this.diagnostic({ reason: 'invalid-response' });
     const settledIds = new Set<Id>();
     value.forEach((entry, index) => {
       const response = snapshotResponse(entry);
@@ -324,11 +307,8 @@ export class Client {
   }
 
   private settleResponse(response: Response, index?: number, scope?: ResponseScope): boolean {
-    if (scope && (!hasOwn(scope, 'id') || response.id !== scope.id)) {
-      this.diagnostic({ reason: 'unknown-id', id: response.id, ...(index === undefined ? {} : { index }) });
-      return false;
-    }
-    const pending = this.takePending(response.id);
+    const inScope = !scope || (hasOwn(scope, 'id') && response.id === scope.id);
+    const pending = inScope ? this.takePending(response.id) : undefined;
     if (!pending) {
       this.diagnostic({ reason: 'unknown-id', id: response.id, ...(index === undefined ? {} : { index }) });
       return false;
@@ -366,7 +346,7 @@ export class Client {
   }
 
   private terminate(status: 'closed' | 'failed', error: Error): void {
-    if (this.state === 'closed' || this.state === 'failed') return;
+    if (this.terminalError) return;
     this.state = status;
     this.terminalError = error;
     this.resolveTermination(error);
@@ -417,14 +397,6 @@ function validateTimeout(timeoutMs: number | undefined): number | undefined {
     throw new RangeError('TOON-RPC timeout must be between 0 and 2147483647ms');
   }
   return timeoutMs;
-}
-
-function operationOptions(signal: AbortSignal | undefined): TransportOperationOptions | undefined {
-  return signal ? { signal } : undefined;
-}
-
-function asError(error: unknown): Error {
-  return error instanceof Error ? error : new Error(String(error));
 }
 
 class OperationScope {

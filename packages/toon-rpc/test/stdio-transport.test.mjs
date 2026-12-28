@@ -8,6 +8,26 @@ import { StdioTransport } from '../dist/stdio.js';
 
 const bytes = (value) => new TextEncoder().encode(encode(value));
 
+test('stdio framing does not invoke subclass read or finish methods', async () => {
+  class Reader extends StdioTransport {
+    read() {
+      return this.receive()[Symbol.asyncIterator]().next();
+    }
+
+    finish() {
+      assert.fail('unexpected finish dispatch');
+    }
+  }
+  const input = new PassThrough();
+  const transport = new Reader({ input, output: new PassThrough() });
+  const first = transport.read();
+  input.end('1\na\n');
+  const { value, done } = await first;
+  assert.equal(done, false);
+  assert.equal(new TextDecoder().decode(value), 'a');
+  await transport.close();
+});
+
 test('the Client completes calls over framed stdio pipes', async () => {
   const server = new Server();
   server.register('greet', async (params) => `hello ${params.name}`);

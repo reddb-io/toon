@@ -10,9 +10,8 @@
 
 import type { Readable, Writable } from 'node:stream';
 import type { DuplexTransport, TransportOperationOptions } from './transport.js';
-import { FrameDecoder, encodeFrame } from './framing.js';
-import { DocumentQueue, abortError, asTransportError } from './internal.js';
-import { resolveLimits } from './limits.js';
+import { FramedQueue } from './framed-transport.js';
+import { asTransportError } from './internal.js';
 import type { Limits } from './limits.js';
 
 export interface StdioTransportOptions {
@@ -24,57 +23,33 @@ export interface StdioTransportOptions {
 
 export class StdioTransport implements DuplexTransport {
   readonly kind = 'duplex' as const;
+  private readonly documents: FramedQueue;
   private readonly input: Readable;
   private readonly output: Writable;
-  private readonly documents: DocumentQueue;
-  private readonly decoder: FrameDecoder;
   private started = false;
   private closed = false;
-  private failure: Error | undefined;
 
   constructor(options: StdioTransportOptions = {}) {
+    this.documents = new FramedQueue(options.limits);
     this.input = options.input ?? process.stdin;
     this.output = options.output ?? process.stdout;
-    const limits = resolveLimits(options.limits);
-    this.documents = new DocumentQueue(limits.maxQueuedDocuments);
-    this.decoder = new FrameDecoder({ maxFrameBytes: limits.maxFrameBytes });
   }
 
   async open(): Promise<void> {
     if (this.started) return;
     this.started = true;
     this.input.on('data', (chunk: Buffer | string) => {
-      const bytes = typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk;
-      try {
-        for (const document of this.decoder.push(bytes)) {
-          this.documents.push(document);
-        }
-      } catch (error) {
-        this.failWith(asTransportError(error));
-      }
+      this.documents.read(typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk);
     });
-    this.input.on('error', (error: Error) => this.failWith(asTransportError(error)));
-    this.input.on('end', () => {
-      try {
-        if (!this.failure) this.decoder.finish();
-        this.documents.end();
-      } catch (error) {
-        this.failWith(asTransportError(error));
-      }
-    });
+    this.input.on('error', (error: Error) => this.documents.failWith(asTransportError(error)));
+    this.input.on('end', () => this.documents.finish());
   }
 
   async send(document: Uint8Array, options?: TransportOperationOptions): Promise<void> {
     await this.open();
-    if (options?.signal?.aborted) throw abortError();
-    if (this.failure) throw this.failure;
+    this.documents.checkSend(options);
     if (this.closed) throw new Error('TOON-RPC stdio transport is closed');
-    await new Promise<void>((resolve, reject) => {
-      this.output.write(encodeFrame(document), (error) => {
-        if (error) reject(asTransportError(error));
-        else resolve();
-      });
-    });
+    await this.documents.write(this.output, document);
   }
 
   receive(options?: TransportOperationOptions): AsyncIterable<Uint8Array> {
@@ -87,11 +62,6 @@ export class StdioTransport implements DuplexTransport {
     this.closed = true;
     this.documents.end();
     this.input.pause?.();
-  }
-
-  private failWith(error: Error): void {
-    this.failure ??= error;
-    this.documents.fail(error);
   }
 }
 

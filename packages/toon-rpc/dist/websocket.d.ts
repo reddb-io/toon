@@ -35,23 +35,19 @@ export interface WebSocketTransportOptions {
 }
 export declare class WebSocketTransport implements DuplexTransport {
     readonly kind: "duplex";
+    private readonly documents;
     private readonly url;
     private readonly implementation;
-    private readonly documents;
-    private readonly maxMessageBytes;
     private socket;
-    private openPromise;
     private closePromise;
     private resolveClosed;
     private readonly closed;
-    private failure;
     constructor(options: WebSocketTransportOptions);
     open(options?: TransportOperationOptions): Promise<void>;
-    send(document: Uint8Array, options?: TransportOperationOptions): Promise<void>;
     receive(options?: TransportOperationOptions): AsyncIterable<Uint8Array>;
+    send(document: Uint8Array, options?: TransportOperationOptions): Promise<void>;
     close(): Promise<void>;
     private connect;
-    private failWith;
 }
 export declare function createWebSocketTransport(options: WebSocketTransportOptions): WebSocketTransport;
 /** Node convenience: a transport backed by the `ws` package's WebSocket. */

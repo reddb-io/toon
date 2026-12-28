@@ -83,17 +83,28 @@ export interface AcpOptions {
   timeoutMs?: number;
 }
 
-const MEDIA_TYPE_TOON = 'application/toon';
-const MEDIA_TYPE_JSON = 'application/json';
-
-function mediaType(options: AcpOptions): string {
-  return options.toon ? MEDIA_TYPE_TOON : MEDIA_TYPE_JSON;
-}
-
-function parseBody<T>(text: string, options: AcpOptions, what: string): T {
-  if (options.toon) {
-    return decode(text) as unknown as T;
+async function request<T>(
+  url: string,
+  options: AcpOptions,
+  what: 'call' | 'list',
+  parts?: MessagePart[],
+): Promise<T> {
+  const type = options.toon ? 'application/toon' : 'application/json';
+  const init: RequestInit = { headers: { Accept: type } };
+  if (what === 'call') {
+    const payload = { parts } as unknown as JsonValue;
+    init.method = 'POST';
+    init.headers = { 'Content-Type': type, Accept: type };
+    init.body = options.toon ? encode(payload) : JSON.stringify(payload);
   }
+
+  const response = await acpFetch(url, init, options);
+  if (!response.ok) {
+    const detail = what === 'call' ? ` ${response.statusText}` : '';
+    throw new Error(`ACP ${what} failed: ${response.status}${detail}`);
+  }
+  const text = await response.text();
+  if (options.toon) return decode(text) as unknown as T;
   try {
     return JSON.parse(text) as T;
   } catch (cause) {
@@ -116,13 +127,8 @@ async function acpFetch(
   }
   const controller = new AbortController();
   const onAbort = () => controller.abort(signal?.reason);
-  if (signal) {
-    if (signal.aborted) {
-      onAbort();
-    } else {
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-  }
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener('abort', onAbort, { once: true });
   const timer = setTimeout(
     () => controller.abort(new Error(`ACP request timed out after ${timeoutMs}ms`)),
     timeoutMs,
@@ -141,35 +147,12 @@ export async function callAgent(
   parts: MessagePart[],
   options: AcpOptions = {},
 ): Promise<AgentRun> {
-  const type = mediaType(options);
-  const payload = { parts } as unknown as JsonValue;
-  const body = options.toon ? encode(payload) : JSON.stringify(payload);
-  const response = await acpFetch(
-    `${baseUrl}/agents/${agentName}/runs`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': type, Accept: type },
-      body,
-    },
-    options,
-  );
-  if (!response.ok) {
-    throw new Error(`ACP call failed: ${response.status} ${response.statusText}`);
-  }
-  return parseBody<AgentRun>(await response.text(), options, 'call');
+  return request(`${baseUrl}/agents/${agentName}/runs`, options, 'call', parts);
 }
 
 export async function listAgents(
   baseUrl: string,
   options: AcpOptions = {},
 ): Promise<AgentSummary[]> {
-  const response = await acpFetch(
-    `${baseUrl}/agents`,
-    { headers: { Accept: mediaType(options) } },
-    options,
-  );
-  if (!response.ok) {
-    throw new Error(`ACP list failed: ${response.status}`);
-  }
-  return parseBody<AgentSummary[]>(await response.text(), options, 'list');
+  return request(`${baseUrl}/agents`, options, 'list');
 }

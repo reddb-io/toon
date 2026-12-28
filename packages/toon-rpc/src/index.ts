@@ -112,56 +112,39 @@ export class Server {
     const request = snapshotRequestObject(entry);
     if (!request) return invalidRequest('invalid envelope');
 
-    const notification = !Object.prototype.hasOwnProperty.call(request, 'id');
-    const id = notification ? undefined : request.id;
+    const id = Object.hasOwn(request, 'id') ? request.id : undefined;
     const handler = this.methods.get(request.method);
     if (!handler) {
-      if (notification) return undefined;
-      return {
-        toonrpc: TOONRPC_VERSION,
-        error: { code: -32601, message: 'Method not found' },
-        id: id!,
-      };
+      return id === undefined ? undefined : failure(-32601, 'Method not found', id);
     }
 
     try {
       const result = await handler(request.params, id);
-      if (notification) return undefined;
+      if (id === undefined) return undefined;
       const snapshot = snapshotCoreValue(result);
-      if (snapshot === undefined) return internalError(id!);
-      return { toonrpc: TOONRPC_VERSION, result: snapshot, id: id! };
+      return snapshot === undefined ? internalError(id) : { toonrpc: TOONRPC_VERSION, result: snapshot, id };
     } catch (err) {
-      if (notification) return undefined;
+      if (id === undefined) return undefined;
       const error = snapshotHandlerError(err);
-      return error
-        ? { toonrpc: TOONRPC_VERSION, error, id: id! }
-        : internalError(id!);
+      return error ? { toonrpc: TOONRPC_VERSION, error, id } : internalError(id);
     }
   }
 }
 
+function failure(code: number, message: string, id: Id = null): ResponseError {
+  return { toonrpc: TOONRPC_VERSION, error: { code, message }, id };
+}
+
 function parseError(detail: string): ResponseError {
-  return {
-    toonrpc: TOONRPC_VERSION,
-    error: { code: -32700, message: `Parse error: ${detail}` },
-    id: null,
-  };
+  return failure(-32700, `Parse error: ${detail}`);
 }
 
 function invalidRequest(detail: string): ResponseError {
-  return {
-    toonrpc: TOONRPC_VERSION,
-    error: { code: -32600, message: `Invalid Request: ${detail}` },
-    id: null,
-  };
+  return failure(-32600, `Invalid Request: ${detail}`);
 }
 
 function internalError(id: Id): ResponseError {
-  return {
-    toonrpc: TOONRPC_VERSION,
-    error: { code: -32603, message: 'Internal error' },
-    id,
-  };
+  return failure(-32603, 'Internal error', id);
 }
 
 function snapshotHandlerError(value: unknown): ErrorObject | undefined {
@@ -226,11 +209,7 @@ function toonBatchProbe(response: Response): Response[] {
   return [
     response,
     { toonrpc: TOONRPC_VERSION, result: { probe: 'success' }, id: '__preflight_success__' },
-    {
-      toonrpc: TOONRPC_VERSION,
-      error: { code: -32603, message: 'Internal error' },
-      id: '__preflight_error__',
-    },
+    internalError('__preflight_error__'),
   ];
 }
 

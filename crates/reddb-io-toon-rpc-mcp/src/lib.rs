@@ -303,7 +303,7 @@ impl<S: McpService> McpServer<S> {
         let Value::Object(mut message) = message else {
             return invalid();
         };
-        if message.get("jsonrpc") != Some(&json!("2.0")) {
+        if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
             return invalid();
         }
         // A response to a request this server never sends is ignored.
@@ -313,21 +313,20 @@ impl<S: McpService> McpServer<S> {
             return None;
         }
         let id = message.remove("id");
-        let params = message.remove("params");
-        let (Some(Value::String(method)), true, true) = (
-            message.remove("method"),
-            matches!(id, None | Some(Value::String(_) | Value::Number(_))),
-            matches!(params, None | Some(Value::Object(_))),
-        ) else {
+        let params = match message.remove("params") {
+            None => JsonObject::new(),
+            Some(Value::Object(params)) => params,
+            Some(_) => return invalid(),
+        };
+        let Some(Value::String(method)) = message.remove("method") else {
             return invalid();
         };
+        if !matches!(id, None | Some(Value::String(_) | Value::Number(_))) {
+            return invalid();
+        }
         // Notifications (`notifications/initialized`, `notifications/cancelled`)
         // need no answer, and none changes what this server does.
         let id = id?;
-        let params = match params {
-            Some(Value::Object(params)) => params,
-            _ => JsonObject::new(),
-        };
         Some(match self.dispatch(&method, &params) {
             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
             Err(error) => error_response(id, &error),
@@ -335,24 +334,18 @@ impl<S: McpService> McpServer<S> {
     }
 
     fn dispatch(&self, method: &str, params: &JsonObject) -> Result<Value, McpError> {
-        match method {
-            "ping" => return Ok(json!({})),
-            "initialize" => return Ok(self.initialize()),
+        let service = &self.service;
+        let result = match method {
+            "ping" => json!({}),
+            "initialize" => self.initialize(),
             _ if !self.initialized.load(Ordering::SeqCst) => {
                 return Err(McpError::new(INVALID_REQUEST, "Server not initialized"))
             }
-            _ => {}
-        }
-        let service = &self.service;
-        let result = match method {
             "tools/list" if service.tools_enabled() => json!({ "tools": service.list_tools() }),
             "tools/call" if service.tools_enabled() => {
                 let name = required_str(params, "name")?;
-                let arguments = match params.get("arguments") {
-                    None => &JsonObject::new(),
-                    Some(Value::Object(arguments)) => arguments,
-                    Some(_) => return Err(McpError::invalid_params("arguments must be an object")),
-                };
+                let empty = JsonObject::new();
+                let arguments = arguments(params, &empty, false)?;
                 to_value(service.call_tool(name, arguments)?)?
             }
             "resources/list" if service.resources_enabled() => {
@@ -366,17 +359,8 @@ impl<S: McpService> McpServer<S> {
             }
             "prompts/get" if service.prompts_enabled() => {
                 let name = required_str(params, "name")?;
-                let arguments = match params.get("arguments") {
-                    None => &JsonObject::new(),
-                    Some(Value::Object(arguments)) if arguments.values().all(Value::is_string) => {
-                        arguments
-                    }
-                    Some(_) => {
-                        return Err(McpError::invalid_params(
-                            "arguments must map names to strings",
-                        ))
-                    }
-                };
+                let empty = JsonObject::new();
+                let arguments = arguments(params, &empty, true)?;
                 to_value(service.get_prompt(name, arguments)?)?
             }
             _ => return Err(McpError::new(METHOD_NOT_FOUND, "Method not found")),
@@ -411,6 +395,21 @@ impl<S: McpService> McpServer<S> {
             result["instructions"] = Value::String(instructions);
         }
         result
+    }
+}
+
+fn arguments<'a>(
+    params: &'a JsonObject,
+    empty: &'a JsonObject,
+    strings: bool,
+) -> Result<&'a JsonObject, McpError> {
+    match params.get("arguments") {
+        None => Ok(empty),
+        Some(Value::Object(args)) if !strings || args.values().all(Value::is_string) => Ok(args),
+        _ if strings => Err(McpError::invalid_params(
+            "arguments must map names to strings",
+        )),
+        _ => Err(McpError::invalid_params("arguments must be an object")),
     }
 }
 
