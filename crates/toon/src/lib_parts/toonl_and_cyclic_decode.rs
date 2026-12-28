@@ -174,11 +174,8 @@ pub fn encode_toonl_values(values: &[Value]) -> Result<String, ToonlError> {
     let mut fields_by_shape = BTreeMap::new();
 
     for value in values {
-        let fields = canonical_toonl_fields(toonl_value_fields(value)?, &mut fields_by_shape);
-        if encoder
-            .as_ref()
-            .map_or(true, |encoder| encoder.fields() != fields.as_slice())
-        {
+        let previous = encoder.as_ref().map(ToonlEncoder::fields);
+        if let Some(fields) = changed_toonl_fields(value, previous, &mut fields_by_shape)? {
             if let Some(encoder) = encoder.take() {
                 output.push_str(&encoder.finish());
             }
@@ -236,9 +233,9 @@ impl<W: Write> ToonlWriter<W> {
             return Err(toonl_error(0, "TOONL writer is closed"));
         }
         validate_toonl_delimiter(self.delimiter)?;
-        let fields = canonical_toonl_fields(toonl_value_fields(record)?, &mut self.fields_by_shape);
-
-        if self.fields.as_ref() != Some(&fields) {
+        if let Some(fields) =
+            changed_toonl_fields(record, self.fields.as_deref(), &mut self.fields_by_shape)?
+        {
             self.close_segment()?;
             self.write_header(&fields)?;
             self.fields = Some(fields);
@@ -284,7 +281,9 @@ impl<W: Write> ToonlWriter<W> {
         self.writer
             .write_all(tagged_toonl_header_text(tag, &header_fields).as_bytes())
             .map_err(write_toonl_error)?;
-        self.tagged_lanes.entry(tag.to_owned()).or_default().fields = Some(fields);
+        let lane = self.tagged_lanes.entry(tag.to_owned()).or_default();
+        lane.fields = Some(fields);
+        lane.fields_from_record = false;
         Ok(())
     }
 
@@ -293,35 +292,33 @@ impl<W: Write> ToonlWriter<W> {
             return Err(toonl_error(0, "TOONL writer is closed"));
         }
         validate_toonl_tag(tag, 0)?;
-        if !self.tagged_lanes.contains_key(tag)
-            && self.tagged_lanes.len() >= TOONL_TAGGED_LANE_LIMIT
-        {
-            return Err(toonl_error(0, "too many tagged lanes"));
-        }
-
-        let fields = {
-            let lane = self.tagged_lanes.entry(tag.to_owned()).or_default();
-            canonical_toonl_fields(toonl_value_fields(record)?, &mut lane.fields_by_shape)
-        };
-        let header_fields = toonl_header_fields(DOCUMENT_DELIMITER, &fields);
-        let cells = toonl_value_cells(record, &fields, DOCUMENT_DELIMITER)?;
-        let needs_declaration = self
-            .tagged_lanes
-            .get(tag)
-            .and_then(|lane| lane.fields.as_ref())
-            != Some(&fields);
-
-        if needs_declaration {
-            self.writer
-                .write_all(tagged_toonl_header_text(tag, &header_fields).as_bytes())
-                .map_err(write_toonl_error)?;
+        if !self.tagged_lanes.contains_key(tag) {
+            if self.tagged_lanes.len() >= TOONL_TAGGED_LANE_LIMIT {
+                return Err(toonl_error(0, "too many tagged lanes"));
+            }
             self.tagged_lanes
-                .get_mut(tag)
-                .expect("tagged lane exists")
-                .fields = Some(fields);
+                .insert(tag.to_owned(), TaggedToonlWriterLane::default());
+        }
+        let lane = self.tagged_lanes.get_mut(tag).expect("tagged lane exists");
+        let previous = if lane.fields_from_record {
+            lane.fields.as_deref()
+        } else {
+            None
+        };
+        let changed = changed_toonl_fields(record, previous, &mut lane.fields_by_shape)?;
+        let fields = changed.as_deref().or(previous).expect("row has fields");
+        let row = toonl_value_row(record, fields, DOCUMENT_DELIMITER, Some(tag))?;
+        if let Some(fields) = changed {
+            if lane.fields.as_ref() != Some(&fields) {
+                let header_fields = toonl_header_fields(DOCUMENT_DELIMITER, &fields);
+                self.writer
+                    .write_all(tagged_toonl_header_text(tag, &header_fields).as_bytes())
+                    .map_err(write_toonl_error)?;
+                lane.fields = Some(fields);
+            }
+            lane.fields_from_record = true;
         }
 
-        let row = format!("{}:{}\n", tag, cells.join(&DOCUMENT_DELIMITER.to_string()));
         self.writer
             .write_all(row.as_bytes())
             .map_err(write_toonl_error)?;
@@ -379,8 +376,7 @@ impl<W: Write> ToonlWriter<W> {
             .fields
             .as_ref()
             .expect("fields are set before rows are written");
-        let cells = toonl_value_cells(value, fields, self.delimiter)?;
-        let row = format!("{}\n", cells.join(&self.delimiter.to_string()));
+        let row = toonl_value_row(value, fields, self.delimiter, None)?;
         self.writer
             .write_all(row.as_bytes())
             .map_err(write_toonl_error)?;
@@ -502,10 +498,6 @@ impl<R: BufRead> Iterator for ToonlRowReader<R> {
                 }
                 Ok(bytes_read) => {
                     self.byte_offset += bytes_read as u64;
-                    self.anchor = Some(ToonlCursorAnchor {
-                        byte_offset: line_start_offset,
-                        bytes: self.line.clone(),
-                    });
                 }
                 Err(error) => {
                     self.finished = true;
@@ -514,27 +506,34 @@ impl<R: BufRead> Iterator for ToonlRowReader<R> {
             }
             self.line_number += 1;
 
-            let line = self
-                .line
-                .trim_end_matches('\n')
-                .trim_end_matches('\r')
-                .to_owned();
-            if line.is_empty() {
-                continue;
+            let raw = std::mem::take(&mut self.line);
+            let line = raw.trim_end_matches('\n').trim_end_matches('\r');
+            let result = match self.consume_control_line(line, &raw) {
+                Ok(true) => None,
+                Ok(false) => Some(self.current_row_value(line)),
+                Err(error) => {
+                    self.finished = true;
+                    Some(Err(error))
+                }
+            };
+            if let Some(previous) = self.anchor.replace(ToonlCursorAnchor {
+                byte_offset: line_start_offset,
+                bytes: raw,
+            }) {
+                self.line = previous.bytes;
             }
-            if let Err(error) = self.consume_non_blank_line(&line) {
-                self.finished = true;
-                return Some(Err(error));
-            }
-            if let Some(row) = self.current_row_value(&line) {
-                return Some(row);
+            if result.is_some() {
+                return result;
             }
         }
     }
 }
 
 impl<R: BufRead> ToonlRowReader<R> {
-    fn consume_non_blank_line(&mut self, line: &str) -> Result<(), ToonlError> {
+    fn consume_control_line(&mut self, line: &str, raw: &str) -> Result<bool, ToonlError> {
+        if line.is_empty() {
+            return Ok(true);
+        }
         if line.starts_with("- ") {
             return Err(toonl_error(self.line_number, "reserved line prefix"));
         }
@@ -546,12 +545,12 @@ impl<R: BufRead> ToonlRowReader<R> {
             if segment.row_count != expected {
                 return Err(toonl_error(self.line_number, "trailer count mismatch"));
             }
-            return Ok(());
+            return Ok(true);
         }
         if let Some(header) = parse_toonl_header(line, self.line_number)? {
             if header.continuation {
                 ensure_open_continuation_matches(self.current.as_ref(), &header, self.line_number)?;
-                return Ok(());
+                return Ok(true);
             }
             if let Some(tag) = header.tag {
                 if !self.tagged_lanes.contains_key(&tag)
@@ -568,13 +567,9 @@ impl<R: BufRead> ToonlRowReader<R> {
                         row_count: 0,
                     },
                 );
-                return Ok(());
+                return Ok(true);
             }
-            self.active_header_line = Some(toonl_header_text(
-                header.delimiter,
-                &header.header_fields,
-                false,
-            ));
+            self.active_header_line = Some(raw.to_owned());
             self.rows_since_header = 0;
             self.current = Some(OpenToonlSegment {
                 delimiter: header.delimiter,
@@ -582,61 +577,36 @@ impl<R: BufRead> ToonlRowReader<R> {
                 header_fields: header.header_fields,
                 row_count: 0,
             });
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
-    fn current_row_value(&mut self, line: &str) -> Option<Result<Value, ToonlError>> {
-        if line.starts_with('[')
-            && (toonl_trailer_count(line, self.line_number)
-                .ok()
-                .flatten()
-                .is_some()
-                || parse_toonl_header(line, self.line_number)
-                    .ok()
-                    .flatten()
-                    .is_some())
-        {
-            return None;
-        }
-
-        if let Some((tag, row_text)) = match toonl_tagged_row_prefix(line, self.line_number) {
-            Ok(prefix) => prefix,
-            Err(error) => return Some(Err(error)),
-        } {
+    fn current_row_value(&mut self, line: &str) -> Result<Value, ToonlError> {
+        if let Some((tag, row_text)) = toonl_tagged_row_prefix(line, self.line_number)? {
             if let Some(segment) = self.tagged_lanes.get_mut(tag) {
-                let row = match parse_toonl_row(
-                    row_text,
-                    segment.delimiter,
-                    segment.fields.len(),
-                    self.line_number,
-                ) {
-                    Ok(row) => row,
-                    Err(error) => return Some(Err(error)),
-                };
-                segment.row_count += 1;
-                return Some(toonl_row_value(&segment.fields, &row, self.line_number));
+                return segment.decode_row(row_text, self.line_number);
             }
             if self.current.is_none() {
-                return Some(Err(toonl_error(self.line_number, "unknown tag")));
+                return Err(toonl_error(self.line_number, "unknown tag"));
             }
         }
 
         let Some(segment) = self.current.as_mut() else {
-            return Some(Err(toonl_error(self.line_number, "row before header")));
+            return Err(toonl_error(self.line_number, "row before header"));
         };
-        let row = match parse_toonl_row(
-            line,
-            segment.delimiter,
-            segment.fields.len(),
-            self.line_number,
-        ) {
-            Ok(row) => row,
-            Err(error) => return Some(Err(error)),
-        };
-        segment.row_count += 1;
+        let value = segment.decode_row(line, self.line_number)?;
         self.rows_since_header += 1;
-        Some(toonl_row_value(&segment.fields, &row, self.line_number))
+        Ok(value)
+    }
+}
+
+impl OpenToonlSegment {
+    fn decode_row(&mut self, line: &str, number: usize) -> Result<Value, ToonlError> {
+        let row = split_toonl_row(line, self.delimiter, self.fields.len(), number)?;
+        let value = toonl_row_value(&self.fields, &row, number)?;
+        self.row_count += 1;
+        Ok(value)
     }
 }
 

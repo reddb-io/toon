@@ -109,6 +109,51 @@ test('decodeLines reads an async iterable whose chunks split mid-line', async ()
   ])
 })
 
+test('TOONL cursors preserve split UTF-8, CRLF, long anchors and a final unterminated row', async () => {
+  const header = '[]{id,note}:\r\n'
+  const note = '💾'.repeat(48)
+  const prefix = `${header}1,${note}\r\n`
+  const bytes = Buffer.from(prefix + '2,終')
+  const chunks = Array.from(bytes.keys(), i => bytes.subarray(i, i + 1))
+  for (const source of [bytes, chunks, bytes.toString()]) {
+    const reader = new ToonlReader(source)
+    const iter = reader[Symbol.asyncIterator]()
+    assert.deepEqual((await iter.next()).value, { id: 1, note })
+    const cursor = reader.cursor
+    assert.equal(cursor.activeHeaderLine, header)
+    assert.equal(cursor.byteOffset, Buffer.byteLength(prefix))
+    assert.ok(Buffer.byteLength(cursor.anchor.bytes) <= 64)
+    const resumed = new ToonlReader(bytes, { cursor })[Symbol.asyncIterator]()
+    assert.deepEqual((await resumed.next()).value, { id: 2, note: '終' })
+    assert.equal((await resumed.next()).done, true)
+    assert.deepEqual((await iter.next()).value, { id: 2, note: '終' })
+    assert.equal(reader.cursor.byteOffset, bytes.length)
+    assert.equal((await iter.next()).done, true)
+  }
+})
+
+test('TOONL streams preserve eight interleaved lanes through 16,384 rows and reject bad tails', async () => {
+  const writer = encodeToonlLines()
+  const rows = 16_384
+  async function* batches() {
+    for (let start = 0; start < rows; start += 256) {
+      let chunk = ''
+      for (let id = start; id < start + 256; id++) {
+        const lane = id % 8
+        const row = id % 17 ? { id, lane, label: 'x,y' } : { lane, label: 'x,y', id }
+        chunk += writer.pushTagged(String(lane), row)
+      }
+      yield Buffer.from(chunk)
+    }
+    yield '0:broken\n'
+  }
+  const reader = decodeLines(batches())
+  for (let id = 0; id < rows; id++) {
+    assert.deepEqual((await reader.next()).value, { id, lane: id % 8, label: 'x,y' })
+  }
+  await assert.rejects(reader.next(), { line: rows + 9, reason: 'row arity mismatch' })
+})
+
 test('decodeLines validates each segment trailer against the rows it saw', async () => {
   // `assert.rejects` resolves to nothing, so capture the error to inspect its line.
   let error
@@ -245,6 +290,25 @@ test('encodeToonlLines emits continuation headers only when configured', () => {
   encoder.pushRow({ id: 2, name: 'Linus' })
   encoder.pushRow({ id: 3, name: 'Grace' })
   assert.equal(encoder.finish(), '[]{id,name}:\n1,Ada\n2,Linus\n[~]{id,name}:\n3,Grace\n[=3]\n')
+})
+
+test('byte cadence counts encoded bytes instead of UTF-16 units', () => {
+  const rows = [{ x: 'é' }, { x: 'z' }]
+  const expected = '[]{x}:\né\n[~]{x}:\nz\n[=2]\n'
+  const options = { continuationEveryBytes: 3 }
+  assert.equal(encodeRecords(rows, options), expected)
+  const encoder = new ToonlEncoder(',', ['x'], options)
+  for (const row of rows) encoder.pushRow(row)
+  assert.equal(encoder.finish(), expected)
+})
+
+test('explicit lane declarations do not replace the first record order for a shape', () => {
+  const writer = encodeToonlLines()
+  assert.equal(writer.pushTagged('log', { a: 1, b: 2 }), '[]<log>{a,b}:\nlog:1,2\n')
+  assert.equal(writer.declareLane('log', ['b', 'a']), '[]<log>{b,a}:\n')
+  assert.equal(writer.pushTagged('log', { b: 3, a: 4 }), '[]<log>{a,b}:\nlog:4,3\n')
+  assert.throws(() => writer.pushTagged('log', { a: [], b: 5 }), /flat objects/)
+  assert.equal(writer.pushTagged('log', { a: 6, b: 7 }), 'log:6,7\n')
 })
 
 test('encodeToonlLines output decodes back to the records it was given', async () => {

@@ -86,7 +86,8 @@ fn parse_toonl_header(
         .map_err(ToonlError::from_parse_error)?
         .into_iter()
         .map(|field| {
-            let field = parse_toonl_key(&field, line_number).map_err(ToonlError::from_parse_error)?;
+            let field =
+                parse_toonl_key(field, line_number).map_err(ToonlError::from_parse_error)?;
             if field.is_empty() {
                 return Err(toonl_error(line_number, "invalid header fields"));
             }
@@ -260,25 +261,42 @@ fn parse_toonl_row(
     expected_cells: usize,
     line_number: usize,
 ) -> Result<Vec<String>, ToonlError> {
+    split_toonl_row(line, delimiter, expected_cells, line_number)?
+        .into_iter()
+        .map(|cell| {
+            parse_toonl_scalar(cell, line_number).map_err(ToonlError::from_parse_error)?;
+            Ok(cell.to_owned())
+        })
+        .collect()
+}
+
+fn split_toonl_row(
+    line: &str,
+    delimiter: char,
+    expected_cells: usize,
+    line_number: usize,
+) -> Result<Vec<&str>, ToonlError> {
     let row =
         split_delimited(line, delimiter, line_number).map_err(ToonlError::from_parse_error)?;
     if row.len() != expected_cells {
         return Err(toonl_error(line_number, "row arity mismatch"));
     }
-    for cell in &row {
-        parse_toonl_scalar(cell, line_number).map_err(ToonlError::from_parse_error)?;
-    }
     Ok(row)
 }
 
-fn toonl_row_value(fields: &[String], row: &[String], line: usize) -> Result<Value, ToonlError> {
+fn toonl_row_value<T: AsRef<str>>(
+    fields: &[String],
+    row: &[T],
+    line: usize,
+) -> Result<Value, ToonlError> {
     let fields = fields
         .iter()
         .zip(row)
         .map(|(key, cell)| {
             Ok(Field {
                 key: key.clone(),
-                value: parse_toonl_scalar(cell, line).map_err(ToonlError::from_parse_error)?,
+                value: parse_toonl_scalar(cell.as_ref(), line)
+                    .map_err(ToonlError::from_parse_error)?,
             })
         })
         .collect::<Result<Vec<_>, ToonlError>>()?;
@@ -312,25 +330,34 @@ fn toonl_value_fields(value: &Value) -> Result<Vec<String>, ToonlError> {
         .collect())
 }
 
-fn toonl_value_cells(
+fn toonl_value_row(
     value: &Value,
     fields: &[String],
     delimiter: char,
-) -> Result<Vec<String>, ToonlError> {
+    tag: Option<&str>,
+) -> Result<String, ToonlError> {
     let Value::Object(document) = value else {
         return Err(toonl_error(0, "TOONL output requires object rows"));
     };
-    let mut cells = Vec::with_capacity(fields.len());
-    for field in fields {
+    let mut row = String::with_capacity(fields.len() * 8);
+    if let Some(tag) = tag {
+        row.push_str(tag);
+        row.push(':');
+    }
+    for (index, field) in fields.iter().enumerate() {
         let Some(value) = document.get(field) else {
             return Err(toonl_error(0, "TOONL output schema changed"));
         };
         if !value.is_primitive() {
             return Err(toonl_error(0, "TOONL rows must be flat objects"));
         }
-        cells.push(primitive_text(value, delimiter));
+        if index != 0 {
+            row.push(delimiter);
+        }
+        row.push_str(&primitive_text(value, delimiter));
     }
-    Ok(cells)
+    row.push('\n');
+    Ok(row)
 }
 
 fn toonl_shape_key(fields: &[String]) -> Vec<String> {
@@ -339,16 +366,29 @@ fn toonl_shape_key(fields: &[String]) -> Vec<String> {
     key
 }
 
-fn canonical_toonl_fields(
-    fields: Vec<String>,
+fn changed_toonl_fields(
+    value: &Value,
+    previous: Option<&[String]>,
     fields_by_shape: &mut BTreeMap<Vec<String>, Vec<String>>,
-) -> Vec<String> {
+) -> Result<Option<Vec<String>>, ToonlError> {
+    if let (Value::Object(document), Some(fields)) = (value, previous) {
+        if document.fields.len() == fields.len()
+            && document
+                .fields
+                .iter()
+                .zip(fields)
+                .all(|(field, key)| field.key == *key && field.value.is_primitive())
+        {
+            return Ok(None);
+        }
+    }
+    let fields = toonl_value_fields(value)?;
     let key = toonl_shape_key(&fields);
     if let Some(canonical) = fields_by_shape.get(&key) {
-        return canonical.clone();
+        return Ok((previous != Some(canonical.as_slice())).then(|| canonical.clone()));
     }
     fields_by_shape.insert(key, fields.clone());
-    fields
+    Ok(Some(fields))
 }
 
 fn toonl_error(line: usize, message: impl Into<String>) -> ToonlError {
@@ -519,7 +559,7 @@ fn invalid_quoted_string(line: usize) -> ParseError {
 }
 
 /// Splits on unquoted occurrences of `delimiter`, preserving empty tokens (§11.2).
-fn split_delimited(value: &str, delimiter: char, line: usize) -> Result<Vec<String>, ParseError> {
+fn split_delimited(value: &str, delimiter: char, line: usize) -> Result<Vec<&str>, ParseError> {
     if value.is_empty() {
         return Ok(Vec::new());
     }
@@ -528,14 +568,14 @@ fn split_delimited(value: &str, delimiter: char, line: usize) -> Result<Vec<Stri
         let mut values = Vec::new();
         let mut start = 0;
         let unterminated = scan_unquoted_ascii(value, needle, |index| {
-            values.push(trim_u0020(&value[start..index]).to_owned());
+            values.push(trim_u0020(&value[start..index]));
             start = index + 1;
             true
         });
         if unterminated {
             return Err(unterminated_string(line));
         }
-        values.push(trim_u0020(&value[start..]).to_owned());
+        values.push(trim_u0020(&value[start..]));
         return Ok(values);
     }
 
@@ -554,7 +594,7 @@ fn split_delimited(value: &str, delimiter: char, line: usize) -> Result<Vec<Stri
             '\\' if in_string => escaped = true,
             '"' => in_string = !in_string,
             character if character == delimiter && !in_string => {
-                values.push(trim_u0020(&value[start..index]).to_owned());
+                values.push(trim_u0020(&value[start..index]));
                 start = index + character.len_utf8();
             }
             _ => {}
@@ -565,7 +605,7 @@ fn split_delimited(value: &str, delimiter: char, line: usize) -> Result<Vec<Stri
         return Err(unterminated_string(line));
     }
 
-    values.push(trim_u0020(&value[start..]).to_owned());
+    values.push(trim_u0020(&value[start..]));
     Ok(values)
 }
 

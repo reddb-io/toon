@@ -496,6 +496,72 @@ fn toonl_record_encoders_canonicalize_shuffled_shape_field_order() {
 }
 
 #[test]
+fn toonl_writer_reuses_first_record_order_after_explicit_redeclarations() {
+    let mut writer = ToonlWriter::new(Vec::new());
+    for (id, label) in [(1, "first"), (2, "second")] {
+        let row = Value::from_json_value(json!({"id": id, "label": label}));
+        writer.write_tagged_record("log", &row).unwrap();
+    }
+    writer.declare_lane("log", &["label", "id"]).unwrap();
+    let shuffled = Value::from_json_str(r#"{"label":"third","id":3}"#).unwrap();
+    writer.write_tagged_record("log", &shuffled).unwrap();
+    let invalid = Value::from_json_value(json!({"id": 4, "label": []}));
+    assert!(writer.write_tagged_record("log", &invalid).is_err());
+    assert_eq!(
+        writer.finish().unwrap(),
+        b"[]<log>{id,label}:\nlog:1,first\nlog:2,second\n[]<log>{label,id}:\n[]<log>{id,label}:\nlog:3,third\n"
+    );
+}
+
+#[test]
+fn toonl_streams_eight_lanes_in_wire_order_and_checks_a_bad_tail() {
+    const ROWS: usize = 16_384;
+    let mut writer = ToonlWriter::new(Vec::new());
+    for id in 0..ROWS {
+        let lane = id % 8;
+        let row = if id % 17 == 0 {
+            json!({"lane": lane, "label": "x,y", "id": id})
+        } else {
+            json!({"id": id, "lane": lane, "label": "x,y"})
+        };
+        writer
+            .write_tagged_record(&lane.to_string(), &Value::from_json_value(row))
+            .unwrap();
+    }
+    let mut wire = writer.finish().unwrap();
+    wire.extend_from_slice(b"0:broken\n");
+    let mut reader = ToonlReader::new(std::io::BufReader::with_capacity(7, wire.as_slice()));
+    for id in 0..ROWS {
+        let row = reader.next().unwrap().unwrap().to_json_value();
+        assert_eq!(row["id"], id);
+        assert_eq!(row["lane"], id % 8);
+        assert_eq!(row["label"], "x,y");
+    }
+    let error = reader.next().unwrap().unwrap_err();
+    assert_eq!(error.line(), ROWS + 9);
+    assert_eq!(error.message(), "row arity mismatch");
+}
+
+#[test]
+fn toonl_cursor_tracks_raw_line_endings_across_short_reads() {
+    let header = "[]{id,note}:\r\n";
+    let prefix = format!("{header}1,{}\r\n", "💾".repeat(48));
+    let wire = format!("{prefix}2,終");
+    let mut reader = ToonlReader::new(std::io::BufReader::with_capacity(2, wire.as_bytes()));
+    let first = reader.next().unwrap().unwrap();
+    assert_eq!(first.to_json_value()["note"], "💾".repeat(48));
+    let cursor = reader.cursor().unwrap();
+    assert_eq!(cursor.byte_offset, prefix.len() as u64);
+    assert_eq!(cursor.active_header_line, header);
+    let mut resumed = ToonlReader::resume_from_bytes(wire.as_bytes(), cursor).unwrap();
+    let second = reader.next().unwrap().unwrap();
+    assert_eq!(second, resumed.next().unwrap().unwrap());
+    assert_eq!(second.to_json_value()["note"], "終");
+    assert!(reader.next().is_none());
+    assert_eq!(reader.cursor().unwrap().byte_offset, wire.len() as u64);
+}
+
+#[test]
 fn toonl_writer_interleaves_tagged_lanes_and_rejects_overflow_before_writing() {
     let req_one =
         Value::from_json_str(r#"{"method":"GET","path":"/health","status":200}"#).expect("req row");
