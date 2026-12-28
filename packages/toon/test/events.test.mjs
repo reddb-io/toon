@@ -73,3 +73,41 @@ test('decodeStreamSync does not complete a synchronous source before its first e
   })
   events.return()
 })
+
+test('sync and async events agree on list heads, nested scopes and escaped quoted keys', async () => {
+  const lines = [
+    'items[2]:',
+    '  - "key\\":x": first',
+    '    details:',
+    '      "key\\\\": second',
+    '  - data[1]{name}:',
+    '      Ada',
+    '    active: true',
+    'done: true',
+  ]
+  const expected = [...decodeStreamSync(lines)]
+  const actual = []
+  for await (const event of decodeStream(lines)) actual.push(event)
+  assert.deepEqual(actual, expected)
+  assert.deepEqual(actual.filter(event => event.type === 'key').map(event => event.key),
+    ['items', 'key":x', 'details', 'key\\', 'data', 'name', 'active', 'done'])
+})
+
+test('closing a synchronous decoder mid-object closes the source without another pull', () => {
+  let closed = false
+  function* source() {
+    try {
+      yield 'result:'
+      yield '  data: first'
+      throw new Error('unrequested third line')
+    } finally {
+      closed = true
+    }
+  }
+  const events = decodeStreamSync(source())
+  assert.equal(events.next().value.type, 'startObject')
+  assert.equal(events.next().value.type, 'key')
+  assert.equal(events.next().value.type, 'startObject')
+  events.return()
+  assert.equal(closed, true)
+})

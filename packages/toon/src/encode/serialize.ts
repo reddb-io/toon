@@ -34,11 +34,15 @@ interface ResolvedOptions {
 
 /** Encodes normalized JSON using the canonical v4.4 forms. */
 export function encode(input: unknown, options: EncodeOptions = {}): string {
-  return Array.from(encodeLines(input, options)).join('\n')
+  return renderLines(input, options).join('\n')
 }
 
 /** Encodes normalized JSON as TOON lines without trailing newlines. */
 export function encodeLines(input: unknown, options: EncodeOptions = {}): Iterable<string> {
+  return renderLines(input, options)
+}
+
+function renderLines(input: unknown, options: EncodeOptions): string[] {
   const extensions = resolveProfile(options.profile) === 'reddb'
   const delimiter = options.delimiter ?? ','
   if (![',', '|', '\t'].includes(delimiter)) throw new TypeError('invalid delimiter')
@@ -69,9 +73,10 @@ function encodeValue(value: any, options: ResolvedOptions): string[] {
   if (isPrimitive(value)) return [rootPrimitiveText(value, options.delimiter)]
   if (Array.isArray(value)) return encodeArray(undefined, value, 0, options)
   const fields = keyedFields(value, options)
-  return fields === undefined
-    ? encodeObject(value, 0, options)
-    : encodeTable(undefined, value, fields, 0, options)
+  if (fields !== undefined) return encodeTable(undefined, value, fields, 0, options)
+  const lines: string[] = []
+  appendObject(lines, value, 0, options)
+  return lines
 }
 
 const BYTE_ORDER_MARK = '\uFEFF'
@@ -88,24 +93,32 @@ function rootPrimitiveText(value: any, delimiter: ResolvedOptions['delimiter']):
   return primitiveText(value, delimiter)
 }
 
-function encodeObject(value: Record<string, any>, depth: number, options: ResolvedOptions): string[] {
+function appendObject(lines: string[], value: Record<string, any>, depth: number, options: ResolvedOptions): void {
+  const keys = Object.keys(value)
+  if (keys.length === 0) return
   checkDepth(depth, options)
-  return Object.entries(value).flatMap(([key, nested]) => encodeField(key, nested, depth, options))
+  for (const key of keys) appendField(lines, key, value[key], depth, options)
 }
 
-function encodeField(
-  key: string, value: any, depth: number, options: ResolvedOptions, listHead = false,
-): string[] {
-  if (Array.isArray(value)) return encodeArray(key, value, depth, options, listHead)
+function appendField(
+  lines: string[], key: string, value: any, depth: number, options: ResolvedOptions, listHead = false,
+): void {
+  if (Array.isArray(value)) {
+    for (const line of encodeArray(key, value, depth, options, listHead)) lines.push(line)
+    return
+  }
   const prefix = indentation(depth, options) + (listHead ? '- ' : '') + canonicalKey(key)
-  if (isPrimitive(value)) return [`${prefix}: ${primitiveText(value, options.delimiter)}`]
-
+  if (isPrimitive(value)) {
+    lines.push(`${prefix}: ${primitiveText(value, options.delimiter)}`)
+    return
+  }
   const fields = keyedFields(value, options)
-  if (fields !== undefined) return encodeTable(key, value, fields, depth, options, listHead)
-  const lines = [`${prefix}:`]
-  const childDepth = depth + (listHead ? 2 : 1)
-  if (Object.keys(value).length > 0) lines.push(...encodeObject(value, childDepth, options))
-  return lines
+  if (fields !== undefined) {
+    for (const line of encodeTable(key, value, fields, depth, options, listHead)) lines.push(line)
+    return
+  }
+  lines.push(`${prefix}:`)
+  appendObject(lines, value, depth + (listHead ? 2 : 1), options)
 }
 
 function encodeTable(
@@ -175,11 +188,12 @@ function encodeListItem(value: any, depth: number, options: ResolvedOptions): st
   const entries = Object.entries(value)
   if (entries.length === 0) return [prefix]
   const [firstKey, firstValue] = entries[0]
-  const lines = encodeField(firstKey, firstValue, depth, options, true)
+  const lines: string[] = []
+  appendField(lines, firstKey, firstValue, depth, options, true)
   if (entries.length > 1) checkDepth(depth + 1, options)
   for (let i = 1; i < entries.length; i++) {
     const [key, child] = entries[i]
-    lines.push(...encodeField(key, child, depth + 1, options))
+    appendField(lines, key, child, depth + 1, options)
   }
   return lines
 }

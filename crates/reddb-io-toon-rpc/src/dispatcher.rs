@@ -48,6 +48,11 @@ impl Dispatcher {
             }
             Err(error) => return Err(error),
         };
+        if let Message::Single(call) = msg {
+            return self
+                .handle_call(call)
+                .map_or_else(|| Ok(Vec::new()), encode_single_response);
+        }
         let (mut responses, is_batch) = self.handle_message(msg);
 
         if responses.is_empty() {
@@ -160,7 +165,11 @@ fn encode_single_response(response: Response) -> Result<Vec<u8>, RpcError> {
         )));
     }
     let id = response.id.clone();
-    crate::to_wire(&Message::SingleResponse(response)).or_else(|_| {
+    let encoded = match response.result {
+        Some(result) => crate::serialization::encode_validated_result(result, &response.id),
+        None => crate::to_wire(&Message::SingleResponse(response)),
+    };
+    encoded.or_else(|_| {
         crate::to_wire(&Message::SingleResponse(Response::error(
             Error::new(ErrorCode::InternalError),
             id,

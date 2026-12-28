@@ -41,6 +41,58 @@ async function listen(listener) {
   return server;
 }
 
+test('concurrent shutdown flushes once across repeated TCP failures', { timeout: 10000 }, async () => {
+  const reply = Buffer.alloc(1024, 65);
+  const warnings = [];
+  const onWarning = (warning) => {
+    if (warning.name === 'MaxListenersExceededWarning') warnings.push(warning);
+  };
+  process.on('warning', onWarning);
+  let shutdown, notify;
+  const stopping = new Promise((resolve) => { notify = resolve; });
+  const handle = await serveTcp({
+    async handle(bytes) {
+      if (Buffer.from(bytes).toString() === 'a') return reply;
+      shutdown ??= handle.close();
+      notify();
+      throw new Error('handler failed');
+    },
+  });
+  const socket = net.connect(handle.address.port, '127.0.0.1');
+  try {
+    socket.pause();
+    socket.write('1\na\n'.repeat(195) + '1\nb\n'.repeat(32));
+    await stopping;
+    const chunks = [];
+    for await (const chunk of socket) chunks.push(chunk);
+    assert.deepEqual(Buffer.concat(chunks), Buffer.concat(Array(195).fill(encodeFrame(reply))));
+    assert.deepEqual(warnings, []);
+  } finally {
+    process.off('warning', onWarning);
+    socket.destroy();
+    await (shutdown ?? handle.close());
+  }
+});
+
+test('TCP flushes an accepted reply before closing on a later handler failure', { timeout: 5000 }, async () => {
+  const handle = await serveTcp({
+    async handle(bytes) {
+      if (Buffer.from(bytes).toString() === 'b') throw new Error('second handler failed');
+      return Buffer.from('ok');
+    },
+  });
+  const socket = net.connect(handle.address.port, '127.0.0.1');
+  try {
+    socket.write('1\na\n1\nb\n');
+    const chunks = [];
+    for await (const chunk of socket) chunks.push(chunk);
+    assert.equal(Buffer.concat(chunks).toString(), '2\nok\n');
+  } finally {
+    socket.destroy();
+    await handle.close();
+  }
+});
+
 test('TCP: framed calls, an oversized frame closes, close drains', async () => {
   const handle = await serveTcp(echoServer(), { limits: { maxFrameBytes: 1024 } });
   const client = new Client(new TcpTransport({ host: '127.0.0.1', port: handle.address.port }));
@@ -55,6 +107,38 @@ test('TCP: framed calls, an oversized frame closes, close drains', async () => {
   await handle.close();
   await assert.rejects(client.call('echo', ['after close']));
   await client.close();
+});
+
+test('TCP: flush replies before a stalled handler and drain its large reply on close', { timeout: 10000 }, async () => {
+  const server = new Server();
+  let entered, release;
+  const started = new Promise((resolve) => { entered = resolve; });
+  const blocked = new Promise((resolve) => { release = resolve; });
+  const large = 'x'.repeat(256 * 1024);
+  server.register('echo', async ([id]) => {
+    if (id === 0) return 'first';
+    entered();
+    await blocked;
+    return large;
+  });
+  const handle = await serveTcp(server);
+  const client = new Client(new TcpTransport({ host: '127.0.0.1', port: handle.address.port }));
+  let closing;
+  try {
+    const first = client.call('echo', [0]);
+    const last = client.call('echo', [1]);
+    await started;
+    assert.equal(await first, 'first');
+    closing = handle.close();
+    release();
+    assert.equal(await last, large);
+    await closing;
+    assert.equal(client.pendingCallCount, 0);
+  } finally {
+    release();
+    await client.close();
+    await (closing ?? handle.close());
+  }
 });
 
 test('stdio: framed calls over a pair of pipes', async () => {

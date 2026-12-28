@@ -371,9 +371,11 @@ fn canonical_needs_quotes(value: &str, delimiter: char) -> bool {
         || value.ends_with([' ', '\t'])
         || matches!(value, "true" | "false" | "null")
         || is_numeric_like(value)
-        || value.contains([':', '"', '\\', '[', ']', '{', '}'])
-        || value.chars().any(|character| (character as u32) < 0x20)
-        || value.contains(delimiter)
+        || value.bytes().any(|byte| {
+            matches!(byte, 0..=31 | b':' | b'"' | b'\\' | b'[' | b']' | b'{' | b'}')
+                || (delimiter.is_ascii() && byte == delimiter as u8)
+        })
+        || (!delimiter.is_ascii() && value.contains(delimiter))
         || value.starts_with('-')
         || value.starts_with('#')
 }

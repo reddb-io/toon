@@ -7,6 +7,10 @@ pnpm --filter @reddb-io/toon build
 pnpm --filter @reddb-io/toon-rpc build
 node benchmarks/rpc/bench.mjs
 node benchmarks/rpc/loopback.mjs
+node benchmarks/rpc/loopback.mjs --single
+node benchmarks/rpc/loopback.mjs --workers=8
+node benchmarks/rpc/compression.mjs
+cargo bench --locked -p reddb-io-toon-rpc-tcp --bench loopback
 cargo bench --locked -p reddb-io-toon-rpc --bench rpc
 ```
 
@@ -29,3 +33,53 @@ large Unicode replies and 603 expected application errors. It checks the
 result or error for every key, requires zero pending calls after every burst
 and reports throughput and latency percentiles including client validation.
 Both ends share a process. There is no database or model in this workload.
+With `--single`, Node makes 512 warm-up calls followed by 4,096 small
+successful calls, one at a time. With `--workers=N` each worker hosts its own
+client and TCP server. The coordinator submits 256 calls in total per burst,
+including the same errors and large replies as the default workload. It warms
+up for 16 bursts and times 40. The supported counts are 1, 2, 4, 8 and 16.
+Adding workers increases CPU and memory demand. This measures independent pairs
+and does not predict the capacity of one server.
+
+The Rust loopback uses a four-thread Tokio runtime. Each of three rounds
+measures a single small request at a time, 256 concurrent small requests
+and 256 concurrent mixed requests. Each case warms up for 512 calls and
+measures 4,096. Parallel cases use four connections with 64 calls each.
+The mixed case uses the same key schedule and error checks as Node.
+
+Both loopback drivers print JSON. `rate` counts verified calls per second,
+including expected errors. `p50`, `p95` and `p99` measure milliseconds from
+each call to its checked result. `burstP99` starts the clock for every call
+before submitting the first one in its burst, including worker scheduling.
+Report multiple runs and their spread. A median below a target does not
+guarantee that every burst meets it.
+
+## Compression trade-offs
+
+`compression.mjs` encodes an actual request and three server replies. It
+checks gzip round trips at levels 1, 6 and 9 and reports bytes and process
+CPU microseconds per operation. This isolates codec cost. It excludes
+transport framing, network time and negotiation. The large string repeats
+one pattern and represents a particularly compressible result.
+
+The TCP profile stays uncompressed. For a Node WebSocket server using `ws`,
+compression can be negotiated through the existing transport. For example,
+to try level 1 on server replies of 4 KiB or more, use these options with
+`WebSocketServer` before handing each connection to `attachWebSocket`.
+
+```js
+const options = {
+  maxPayload: DEFAULT_LIMITS.maxFrameBytes,
+  perMessageDeflate: {
+    serverNoContextTakeover: true,
+    clientNoContextTakeover: true,
+    threshold: 4096,
+    zlibDeflateOptions: { level: 1 },
+  },
+};
+```
+
+A peer that declines compression still receives regular frames. WebSocket
+DEFLATE has different framing from gzip. Measure it with representative
+data and link speeds. Keep compression disabled for messages that combine
+secrets and untrusted input.

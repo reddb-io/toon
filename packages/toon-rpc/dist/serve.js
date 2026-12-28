@@ -18,6 +18,7 @@
  * whatever is still running after the shutdown grace period is destroyed.
  */
 import * as net from 'node:net';
+import { corkTurn } from './framed-transport.js';
 import { FrameDecoder, encodeFrame } from './framing.js';
 import { TOON_RPC_CONTENT_TYPE } from './http.js';
 import { resolveLimits } from './limits.js';
@@ -84,13 +85,53 @@ function delay(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms).unref?.());
 }
 /** Serve one framed byte stream; returns its graceful close. */
-function serveFramedStream(handler, input, output, limits, destroy) {
+function serveFramedStream(handler, input, output, limits, destroy, batchWrites = false) {
     const decoder = new FrameDecoder({ maxFrameBytes: limits.maxFrameBytes });
     let closing = false;
-    const lane = new DocumentLane(handler, limits, destroy);
-    const reply = (answer) => new Promise((resolve, reject) => {
-        output.write(encodeFrame(answer), (error) => (error ? reject(error) : resolve()));
-    });
+    let ending;
+    const endOutput = () => (ending ??= new Promise((resolve) => {
+        if (output.writableFinished || output.destroyed)
+            return resolve();
+        const done = () => {
+            output.off('finish', done);
+            output.off('close', done);
+            resolve();
+        };
+        output.once('finish', done);
+        output.once('close', done);
+        if (!output.writableEnded)
+            output.end();
+    }));
+    const lane = new DocumentLane(handler, limits, () => {
+        closing = true;
+        input.pause();
+        if (!batchWrites)
+            return destroy();
+        if (!ending)
+            void endOutput().then(destroy);
+    }, destroy);
+    const reply = (answer) => {
+        const frame = encodeFrame(answer);
+        if (!batchWrites) {
+            return new Promise((resolve, reject) => {
+                output.write(frame, (error) => (error ? reject(error) : resolve()));
+            });
+        }
+        if (output.destroyed || output.writableEnded)
+            return;
+        corkTurn(output);
+        if (output.write(frame))
+            return;
+        return new Promise((resolve) => {
+            const resume = () => {
+                output.off('drain', resume);
+                output.off('close', resume);
+                resolve();
+            };
+            output.once('drain', resume);
+            output.once('close', resume);
+        });
+    };
     input.on('data', (chunk) => {
         if (closing)
             return;
@@ -112,9 +153,7 @@ function serveFramedStream(handler, input, output, limits, destroy) {
     const finish = () => (finished ??= (async () => {
         lane.stopTimer();
         await lane.idle();
-        if (output.writableEnded)
-            return;
-        await new Promise((resolve) => output.end(resolve));
+        await endOutput();
     })());
     input.on('end', () => void finish());
     input.on('error', destroy);
@@ -137,9 +176,10 @@ async function drain(closers, graceMs) {
 export async function serveTcp(handler, options = {}) {
     const limits = resolveLimits(options.limits);
     const connections = new Set();
-    const tcp = net.createServer((socket) => {
+    const tcp = net.createServer({ noDelay: true }, (socket) => {
         const destroy = () => socket.destroy();
-        const connection = { close: serveFramedStream(handler, socket, socket, limits, destroy), destroy };
+        const close = serveFramedStream(handler, socket, socket, limits, destroy, true);
+        const connection = { close, destroy };
         connections.add(connection);
         socket.on('close', () => connections.delete(connection));
     });

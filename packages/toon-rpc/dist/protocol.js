@@ -5,12 +5,16 @@ const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const getPrototypeOf = Object.getPrototypeOf;
 const hasOwn = Object.hasOwn;
 const ownKeys = Reflect.ownKeys;
-const objectPrototypeKeys = ownKeys(Object.prototype);
+const objectPrototype = Object.prototype;
+const objectPrototypeKeys = ownKeys(objectPrototype);
 // Configurable limits are part of the later protocol-limits slice.
 const MAX_SNAPSHOT_NODES = 25_000;
 const unpairedSurrogate = /[\uD800-\uDFFF]/u;
+const isWellFormed = String.prototype.isWellFormed;
 export function isUnicodeScalarString(value) {
-    return !unpairedSurrogate.test(value);
+    return typeof isWellFormed === 'function' && typeof value === 'string'
+        ? isWellFormed.call(value)
+        : !unpairedSurrogate.test(value);
 }
 function isCoreNumber(value) {
     return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value));
@@ -27,8 +31,14 @@ function isPlainContainer(value, array) {
     if (getPrototypeOf(prototype) !== null)
         return false;
     const keys = ownKeys(prototype);
-    return keys.length === objectPrototypeKeys.length &&
-        objectPrototypeKeys.every((key, i) => keys[i] === key || keys.includes(key));
+    if (keys.length !== objectPrototypeKeys.length)
+        return false;
+    for (let i = 0; i < keys.length; i++) {
+        const key = objectPrototypeKeys[i];
+        if (keys[i] !== key && !keys.includes(key))
+            return false;
+    }
+    return true;
 }
 function inspectContainer(source, omitUndefinedProperties, budget) {
     const array = arrayIsArray(source);
@@ -122,6 +132,9 @@ function snapshotCoreValueInternal(value, omitUndefinedProperties) {
             }
             if (task.kind === 'root')
                 result = copy;
+            else if (typeof task.key === 'string' && !hasOwn(objectPrototype, task.key)) {
+                task.target[task.key] = copy;
+            }
             else
                 defineProperty(task.target, task.key, {
                     value: copy,

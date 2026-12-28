@@ -2,6 +2,12 @@ import type { Writable } from 'node:stream';
 import { TransportQueue, asTransportError } from './internal.js';
 import { FrameDecoder, encodeFrame } from './framing.js';
 
+export function corkTurn(output: Writable): void {
+  if (output.writableCorked !== 0) return;
+  output.cork();
+  process.nextTick(() => output.uncork());
+}
+
 export class FramedQueue extends TransportQueue {
   private readonly decoder = new FrameDecoder({ maxFrameBytes: this.limits.maxFrameBytes });
 

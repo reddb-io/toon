@@ -138,3 +138,33 @@ test('replacer-created __proto__ properties remain ordinary own properties', () 
   assert.equal(Object.prototype.hasOwnProperty.call(decoded.payload, '__proto__'), true)
   assert.equal(decoded.payload.__proto__, 7)
 })
+
+test('long quoted values preserve TOON escapes and Unicode at the string length boundary', () => {
+  for (const length of [61, 62, 63, 64, 65, 4096]) {
+    const prefix = 'x'.repeat(length)
+    for (const [value, wire] of [
+      ['\n', '\\n'],
+      ['\b\f', '\\u0008\\u000c'],
+      ['\t\r\n\\"', '\\t\\r\\n\\\\\\"'],
+      ['\u{1f980}\u2028\u0000', '\u{1f980}\u2028\\u0000'],
+    ]) {
+      const doc = { result: { text: prefix + value } }
+      const expected = 'result:\n  text: "' + prefix + wire + '"'
+      assert.equal(encode(doc), expected)
+      assert.deepEqual(decode(expected), doc)
+    }
+    assert.throws(() => encode(prefix + '\ud800'), /unpaired surrogate/)
+  }
+})
+
+test('long tokens reject JSON-only escapes and retain positioned TOON errors', () => {
+  const prefix = 'z'.repeat(1024)
+  for (const tail of ['\\b', '\\f', '\\/', '\\uD800', '\\ud800\\udc00', '\\q', '"junk']) {
+    const source = '  text: "' + prefix + tail + '"'
+    assert.throws(() => decode('result:\n' + source), {
+      reason: 'invalid quoted string', line: 2, source,
+    })
+  }
+  assert.equal(decode('"' + prefix + '\\u0041"'), prefix + 'A')
+  assert.equal(decode('"' + prefix + '\t"'), prefix + '\t')
+})

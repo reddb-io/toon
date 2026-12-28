@@ -8,7 +8,7 @@
  * arbitrary chunk splits.
  */
 import * as net from 'node:net';
-import { FramedQueue } from './framed-transport.js';
+import { FramedQueue, corkTurn } from './framed-transport.js';
 import { asTransportError } from './internal.js';
 export class TcpTransport {
     kind = 'duplex';
@@ -36,6 +36,8 @@ export class TcpTransport {
         if (!socket || socket.destroyed || socket.writableEnded) {
             throw new Error('TOON-RPC TCP transport is not open');
         }
+        if (!this.options.connect)
+            corkTurn(socket);
         await this.documents.write(socket, document);
     }
     close() {
@@ -57,7 +59,7 @@ export class TcpTransport {
             try {
                 socket = this.options.connect
                     ? this.options.connect()
-                    : net.createConnection({ host: this.options.host, port: this.options.port });
+                    : net.createConnection({ host: this.options.host, port: this.options.port, noDelay: true });
             }
             catch (error) {
                 reject(asTransportError(error));

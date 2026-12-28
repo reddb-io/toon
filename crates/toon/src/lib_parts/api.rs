@@ -30,9 +30,7 @@ pub fn decode_with_options(
             options.max_input_bytes,
         ));
     }
-    // The grammar runs on the decoder's big-stack worker and emits straight
-    // into the value builder: no event sequence is collected in between.
-    let mut value = on_decoder_stack(|| {
+    let mut value = on_decoder_stack(input, options.max_input_bytes, || {
         let ctx = StreamCtx::new(options);
         let mut builder = EventValueBuilder::with_dedupe(!options.strict);
         decode_events_into(Cursor::new(input.as_bytes()), &ctx, &mut builder)?;

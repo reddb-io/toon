@@ -253,6 +253,9 @@ impl fmt::Display for DeclaredLength {
 /// §5.2 classifies headers by the first unquoted bracket and colon.
 /// Once recognized, a malformed header is an error in either mode.
 fn parse_stream_header(content: &str, line: usize, extensions: bool) -> Result<Option<StreamHeader>, ParseError> {
+    if !content.as_bytes().contains(&b'[') {
+        return Ok(None);
+    }
     let bracket = match find_unquoted(content, '[') {
         Some(index) => index,
         None => return Ok(None),
@@ -507,12 +510,13 @@ impl<R: BufRead> StreamReader<R> {
             if raw.ends_with('\n') {
                 raw.pop();
             }
-            let mut text = raw.as_str();
-            if number == 1 {
-                text = text.strip_prefix('\u{feff}').unwrap_or(text);
-            }
-            text = text.strip_suffix('\r').unwrap_or(text);
-            text = text.trim_end_matches(' ');
+            let prefix = if number == 1 && raw.starts_with('\u{feff}') {
+                '\u{feff}'.len_utf8()
+            } else {
+                0
+            };
+            let text = &raw[prefix..];
+            let text = text.strip_suffix('\r').unwrap_or(text).trim_end_matches(' ');
             if is_comment_line(text) {
                 continue;
             }
@@ -549,11 +553,13 @@ impl<R: BufRead> StreamReader<R> {
                 return Err(stream_depth_error(number, ctx.max_depth));
             }
             check_stream_header_depth(&text[offset..], number, ctx.max_depth)?;
+            raw.truncate(prefix + text.len());
+            raw.drain(..prefix + offset);
             self.lookahead = Some(StreamLine {
                 number,
                 depth,
                 column: offset + 1,
-                content: text[offset..].to_owned(),
+                content: raw,
                 blank_before: self.blank_pending != 0,
                 blank_line: self.blank_pending,
             });

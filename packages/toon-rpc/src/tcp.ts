@@ -10,7 +10,7 @@
 
 import * as net from 'node:net';
 import type { DuplexTransport, TransportOperationOptions } from './transport.js';
-import { FramedQueue } from './framed-transport.js';
+import { FramedQueue, corkTurn } from './framed-transport.js';
 import { asTransportError } from './internal.js';
 import type { Limits } from './limits.js';
 
@@ -53,6 +53,7 @@ export class TcpTransport implements DuplexTransport {
     if (!socket || socket.destroyed || socket.writableEnded) {
       throw new Error('TOON-RPC TCP transport is not open');
     }
+    if (!this.options.connect) corkTurn(socket);
     await this.documents.write(socket, document);
   }
 
@@ -76,7 +77,7 @@ export class TcpTransport implements DuplexTransport {
       try {
         socket = this.options.connect
           ? this.options.connect()
-          : net.createConnection({ host: this.options.host!, port: this.options.port! });
+          : net.createConnection({ host: this.options.host!, port: this.options.port!, noDelay: true });
       } catch (error) {
         reject(asTransportError(error));
         return;

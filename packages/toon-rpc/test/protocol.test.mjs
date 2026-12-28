@@ -23,6 +23,20 @@ test('Unicode scalar validation distinguishes full code points from unmatched UT
   }
 });
 
+test('snapshots copy inherited names as own data properties without changing prototypes', () => {
+  const source = JSON.parse('{"0":7,"nested":{"__proto__":{"marker":true},"constructor":1,"toString":null}}');
+  const copy = snapshotCoreValue(source);
+  assert.deepEqual(copy, source);
+  assert.equal(Object.getPrototypeOf(copy.nested), Object.prototype);
+  assert.equal(copy.nested.marker, undefined);
+  for (const key of Object.keys(source.nested)) {
+    assert.deepEqual(
+      Object.getOwnPropertyDescriptor(copy.nested, key),
+      Object.getOwnPropertyDescriptor(source.nested, key)
+    );
+  }
+});
+
 test('core values enforce finite numbers, recursively safe integers and supported host shapes', () => {
   assert.equal(isCoreValue({ nested: [null, true, 'text', 1.5, Number.MAX_SAFE_INTEGER] }), true);
   assert.equal(isCoreValue({ nested: [Number.MAX_SAFE_INTEGER + 1] }), false);

@@ -1,5 +1,11 @@
 import { TransportQueue, asTransportError } from './internal.js';
 import { FrameDecoder, encodeFrame } from './framing.js';
+export function corkTurn(output) {
+    if (output.writableCorked !== 0)
+        return;
+    output.cork();
+    process.nextTick(() => output.uncork());
+}
 export class FramedQueue extends TransportQueue {
     decoder = new FrameDecoder({ maxFrameBytes: this.limits.maxFrameBytes });
     read(chunk, destroy) {

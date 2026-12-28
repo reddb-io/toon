@@ -1,7 +1,6 @@
 import { toonError } from '../errors.js';
-import { setKey } from '../lexical.js';
+import { hasLoneSurrogate, setKey } from '../lexical.js';
 import { isRawString } from './raw-string.js';
-const SURROGATE_PATTERN = /[\uD800-\uDFFF]/;
 /**
  * Containers shallower than this skip cycle tracking: a cycle repeats, so it
  * always reaches this depth and is caught there, while ordinary documents never
@@ -88,7 +87,7 @@ function normalizeChildren(value, context, depth) {
     return result;
 }
 function assertNoLoneSurrogate(value, context) {
-    if (!SURROGATE_PATTERN.test(value))
+    if (!hasLoneSurrogate(value))
         return;
     for (let index = 0; index < value.length; index += 1) {
         const code = value.charCodeAt(index);
@@ -109,7 +108,7 @@ export function isPlainObject(value) {
     return prototype === null || prototype === Object.prototype;
 }
 export function isPrimitive(value) {
-    return value === null || isRawString(value) || ['string', 'number', 'boolean'].includes(typeof value);
+    return value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' || isRawString(value);
 }
 export function setOwn(target, key, value) {
     setKey(target, key, value);
