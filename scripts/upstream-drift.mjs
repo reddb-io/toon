@@ -34,7 +34,8 @@ function itemChanges(before, after) {
       detail: `${String(before.state.draft)} -> ${String(after.state.draft)}`,
     })
   }
-  if (before.state.conflict !== after.state.conflict) {
+  if (after.state.status === 'open' && after.state.conflict != null &&
+      before.state.conflict !== after.state.conflict) {
     changes.push({
       kind: 'conflict-changed',
       detail: `${String(before.state.conflict)} -> ${String(after.state.conflict)}`,
@@ -97,6 +98,20 @@ export function evaluateDrift(checkpoint, snapshot, options = {}) {
     }
   })
 
+  let publication
+  if (checkpoint.publication) {
+    const { tag, pins, versions } = requireEntry(snapshot, 'publication', 'release')
+    if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error('missing stable RedDB tag')
+    const checks = [
+      ...Object.entries(checkpoint.repositories).map(([name, { evidence }]) => ({
+        name, expected: evidence.revision, actual: requireEntry(pins, name, 'published pin'),
+      })),
+      ...['@reddb-io/toon', 'reddb-io-toon', 'reddb-io-tq'].map((name) => ({
+        name, expected: tag.slice(1), actual: requireEntry(versions, name, 'registry version'),
+      })),
+    ]
+    publication = { tag, checks, changed: checks.some(({ actual, expected }) => actual !== expected) }
+  }
   const repositoryDrift = repositories.some(
     ({ release, head, conformance }) =>
       release.changed || head.changed || conformance.rerunRequired,
@@ -106,7 +121,8 @@ export function evaluateDrift(checkpoint, snapshot, options = {}) {
     auditedAt: checkpoint.auditedAt,
     repositories,
     watchlist,
-    hasDrift: repositoryDrift || watchlist.some(({ changes }) => changes.length > 0),
+    publication,
+    hasDrift: repositoryDrift || watchlist.some(({ changes }) => changes.length > 0) || !!publication?.changed,
   }
 }
 
@@ -116,6 +132,14 @@ function marker(value) {
 
 export function renderReport(report) {
   const lines = [`# Upstream drift report — ${report.date}`, '']
+  if (report.publication) {
+    const { tag, checks, changed } = report.publication
+    lines.push(`## RedDB publication ${tag} — ${marker(changed)}`, '')
+    for (const { name, actual, expected } of checks) {
+      lines.push(`- ${name}: ${actual}${actual === expected ? '' : ' (expected ' + expected + ')'}`)
+    }
+    lines.push('')
+  }
   if (!report.hasDrift) {
     lines.push(`No upstream drift detected against the ${report.auditedAt} audit checkpoint.`)
     return lines.join('\n')
@@ -156,6 +180,31 @@ async function githubJson(path) {
   return response.json()
 }
 
+async function registryVersion(url) {
+  const response = await fetch(url, { headers: { 'User-Agent': 'reddb-io-toon (https://github.com/reddb-io/toon)' } })
+  if (!response.ok) throw new Error(`${url} returned HTTP ${response.status}`)
+  const data = await response.json()
+  return data.crate?.max_stable_version ?? data.version
+}
+
+async function collectPublication({ repository }) {
+  const { tag_name: tag } = await githubJson(`/repos/${repository}/releases/latest`)
+  const [vendor, npm, toon, tq] = await Promise.all([
+    githubJson(`/repos/${repository}/contents/vendor?ref=${encodeURIComponent(tag)}`),
+    registryVersion('https://registry.npmjs.org/@reddb-io%2ftoon/latest'),
+    registryVersion('https://crates.io/api/v1/crates/reddb-io-toon'),
+    registryVersion('https://crates.io/api/v1/crates/reddb-io-tq'),
+  ])
+  return {
+    tag,
+    pins: {
+      'toon-format/spec': vendor.find(({ name }) => name === 'toon-spec')?.sha,
+      'toon-format/toon': vendor.find(({ name }) => name === 'toon')?.sha,
+    },
+    versions: { '@reddb-io/toon': npm, 'reddb-io-toon': toon, 'reddb-io-tq': tq },
+  }
+}
+
 async function collectRepository(repository, baseline) {
   const branch = baseline.branch ?? 'main'
   const [release, head] = await Promise.all([
@@ -183,8 +232,8 @@ function conflictState(pull) {
 }
 
 async function collectItem(key, baseline) {
-  const issue = await githubJson(`/repos/${baseline.repository}/issues/${baseline.number}`)
-  if (!issue.pull_request) {
+  if (baseline.kind === 'issue') {
+    const issue = await githubJson(`/repos/${baseline.repository}/issues/${baseline.number}`)
     return [
       key,
       {
@@ -228,7 +277,9 @@ export async function collectLiveSnapshot(checkpoint) {
   const itemPairs = await Promise.all(
     Object.entries(checkpoint.watchlist).map(([key, baseline]) => collectItem(key, baseline)),
   )
-  return { repositories: Object.fromEntries(repositoryPairs), items: Object.fromEntries(itemPairs) }
+  const snapshot = { repositories: Object.fromEntries(repositoryPairs), items: Object.fromEntries(itemPairs) }
+  if (checkpoint.publication) snapshot.publication = await collectPublication(checkpoint.publication)
+  return snapshot
 }
 
 function parseArguments(arguments_) {

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "auditedAt": "2026-12-16",
+  "auditedAt": "2026-12-28",
   "repositories": {
     "toon-format/spec": {
       "branch": "main",
@@ -29,7 +29,7 @@
         "prerelease": false
       },
       "head": {
-        "revision": "5155d5b348a3617ee53cffde7fa058b7157e3a16"
+        "revision": "6e8ba7065c0febf21f99407152789e7662f004c1"
       },
       "evidence": {
         "revision": "92d7fc6d8af920afc99d1b6533cfc976c472fe7d",
@@ -117,7 +117,7 @@
       "lastAuditedState": {
         "status": "merged",
         "draft": false,
-        "conflict": true
+        "conflict": null
       },
       "disposition": "Released in v4.4.0. Retain the sparse-array normalization regression tests.",
       "localImpact": "Both encoders map holes to null."
@@ -133,6 +133,65 @@
       },
       "disposition": "Ecosystem status only; watch for port-facing clarifications of v4.x",
       "localImpact": "Re-check conformance fixtures and docs if the coordination issue records spec clarifications"
+    },
+    "toon-format/toon#372": {
+      "repository": "toon-format/toon",
+      "number": 372,
+      "kind": "pull_request",
+      "title": "Positive indentation validation",
+      "lastAuditedRevision": "83d249ab27de9d86eddc3b7653f5ad659e7ca7c9",
+      "lastAuditedState": {
+        "status": "merged",
+        "draft": false,
+        "conflict": null
+      },
+      "disposition": "Merged after the release pin. RedDB already requires positive integers.",
+      "localImpact": "Retire the old zero-indent reference assertion when a release includes this change."
+    },
+    "toon-format/toon#378": {
+      "repository": "toon-format/toon",
+      "number": 378,
+      "kind": "pull_request",
+      "title": "Reject unpaired surrogates in Map keys",
+      "lastAuditedRevision": "238714f792d108aee9dd8719db722e47a7ce8d08",
+      "lastAuditedState": {
+        "status": "open",
+        "draft": false,
+        "conflict": false
+      },
+      "disposition": "Open. RedDB validates stringified Map keys.",
+      "localImpact": "Keep valid pairs and the rejection tests for both surrogate ranges."
+    },
+    "toon-format/toon#380": {
+      "repository": "toon-format/toon",
+      "number": 380,
+      "kind": "pull_request",
+      "title": "Prevent strict CLI decoding from truncating its input file",
+      "lastAuditedRevision": "5a132187ea1e5e5c91c568868f5de330f6b28c73",
+      "lastAuditedState": {
+        "status": "open",
+        "draft": false,
+        "conflict": false
+      },
+      "disposition": "Open. Both RedDB CLIs use temporary sibling files.",
+      "localImpact": "Keep the same-path and hard-link tests and compare the final upstream overwrite policy."
+    },
+    "toon-format/toon#381": {
+      "repository": "toon-format/toon",
+      "number": 381,
+      "kind": "pull_request",
+      "title": "Derive GitHub benchmark answers from serialized field order",
+      "lastAuditedRevision": "d41ec6c8cdfb749a9b9d172acb48e30b7a2c110c",
+      "lastAuditedState": {
+        "status": "open",
+        "draft": false,
+        "conflict": false
+      },
+      "disposition": "Open. RedDB uses its own employee records.",
+      "localImpact": "Compare the field-order answer with both serialized formats before comparing scores."
     }
+  },
+  "publication": {
+    "repository": "reddb-io/toon"
   }
 }

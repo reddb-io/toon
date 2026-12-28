@@ -28,7 +28,7 @@ function cleanSnapshot() {
       '@toon-format/toon': { latest: '2.0.0' },
       '@toon-format/cli': { latest: '2.0.0' },
     },
-    spec: { head: 'spec-pin', commits: [] },
+    spec: { head: 'spec-pin', commits: [], tags: [] },
   }
 }
 
@@ -43,6 +43,7 @@ function driftSnapshot() {
   snapshot.npm['@toon-format/cli'] = { latest: '2.1.0' }
   snapshot.spec = {
     head: 'spec-head-next',
+    tags: [{ name: 'v2.1.2', revision: 'spec-tag', aheadOfPin: true }],
     commits: [
       { revision: 'spec-change-1', subject: 'Clarify delimiter selection' },
       { revision: 'spec-head-next', subject: 'Add conformance example' },
@@ -58,6 +59,16 @@ test('a snapshot aligned with the vendor pins is clean', () => {
   assert.deepEqual(report.tags, [])
   assert.deepEqual(report.npm, [])
   assert.deepEqual(report.spec.commits, [])
+})
+
+test('spec branch movement is informational until a new tag lands', () => {
+  const snapshot = cleanSnapshot()
+  snapshot.spec.head = 'formatting-commit'
+  assert.equal(evaluateReleaseWatch(local, snapshot).hasDrift, false)
+  snapshot.spec.tags.push({ name: 'v2.0.1', revision: 'spec-tag', aheadOfPin: true })
+  const report = evaluateReleaseWatch(local, snapshot)
+  assert.equal(report.hasDrift, true)
+  assert.match(renderTrackingIssue(report).body, /v2\.0\.1.*spec-tag/)
 })
 
 test('simulated drift renders tag, npm dist-tag, and spec commit deltas', () => {

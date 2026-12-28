@@ -2,6 +2,8 @@ name: Upstream drift
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '23 10 * * 1'
 
 permissions:
   contents: read
@@ -12,6 +14,7 @@ concurrency:
 
 jobs:
   verify:
+    if: github.event_name == 'workflow_dispatch' || vars.ENABLE_WEEKLY_UPSTREAM_CHECK == 'true'
     name: Compare audited upstream state
     runs-on: ubuntu-latest
     timeout-minutes: 5

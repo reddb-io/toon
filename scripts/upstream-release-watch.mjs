@@ -46,20 +46,20 @@ async function collectLocalState() {
   }
 }
 
-async function collectNewTags(pin) {
+async function collectNewTags(pin, directory) {
   await git(
     ['fetch', '--quiet', '--tags', 'origin', '+refs/heads/main:refs/remotes/origin/main'],
-    'vendor/toon',
+    directory,
   )
   const names = await git(
     ['tag', '--merged', 'origin/main', '--no-merged', pin, '--sort=-version:refname'],
-    'vendor/toon',
+    directory,
   )
   if (!names) return []
   return Promise.all(
     names.split('\n').map(async (name) => ({
       name,
-      revision: await git(['rev-list', '-n', '1', name], 'vendor/toon'),
+      revision: await git(['rev-list', '-n', '1', name], directory),
       aheadOfPin: true,
     })),
   )
@@ -76,10 +76,7 @@ async function collectNpmDistTags() {
 }
 
 async function collectSpec(pin) {
-  await git(
-    ['fetch', '--quiet', 'origin', '+refs/heads/main:refs/remotes/origin/main'],
-    'vendor/toon-spec',
-  )
+  const tags = await collectNewTags(pin, 'vendor/toon-spec')
   const head = await git(['rev-parse', 'origin/main'], 'vendor/toon-spec')
   const log = await git(['log', '-z', '--format=%H%x00%s', `${pin}..origin/main`], 'vendor/toon-spec')
   const fields = log.split('\0').map((field) => field.trim()).filter(Boolean)
@@ -87,12 +84,12 @@ async function collectSpec(pin) {
   for (let index = 0; index < fields.length; index += 2) {
     commits.push({ revision: fields[index], subject: fields[index + 1] })
   }
-  return { head, commits }
+  return { head, commits, tags }
 }
 
 export async function collectReleaseWatchSnapshot(local) {
   const [tags, npm, spec] = await Promise.all([
-    collectNewTags(local.toon.pin),
+    collectNewTags(local.toon.pin, 'vendor/toon'),
     collectNpmDistTags(),
     collectSpec(local.spec.pin),
   ])
@@ -117,6 +114,7 @@ export function evaluateReleaseWatch(local, snapshot, options = {}) {
     pin: local.spec.pin,
     head: snapshot.spec.head,
     commits: snapshot.spec.commits,
+    tags: snapshot.spec.tags.filter(({ aheadOfPin }) => aheadOfPin),
   }
   return {
     date: options.date ?? new Date().toISOString().slice(0, 10),
@@ -124,7 +122,7 @@ export function evaluateReleaseWatch(local, snapshot, options = {}) {
     tags,
     npm,
     spec,
-    hasDrift: tags.length > 0 || npm.length > 0 || spec.head !== spec.pin,
+    hasDrift: tags.length > 0 || npm.length > 0 || spec.tags.length > 0,
   }
 }
 
@@ -144,11 +142,14 @@ export function renderTrackingIssue(report) {
     '',
     `## Delta log — ${report.date}`,
     '',
-    '### New upstream git tags',
+    '### New reference implementation tags',
     '',
   ]
   if (report.tags.length === 0) lines.push('- None')
   for (const tag of report.tags) lines.push(`- \`${tag.name}\` at \`${short(tag.revision)}\``)
+  lines.push('', '### New specification tags', '')
+  if (report.spec.tags.length === 0) lines.push('- None')
+  for (const tag of report.spec.tags) lines.push(`- \`${tag.name}\` at \`${short(tag.revision)}\``)
 
   lines.push('', '### npm dist-tags ahead of or different from the vendor package versions', '')
   if (report.npm.length === 0) lines.push('- None')

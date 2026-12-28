@@ -74,7 +74,9 @@ test('known upstream issue mappings cannot regress', () => {
 
 test('frontier status is dated and separates every authority state', () => {
   const official = read('docs/toon-official-spec.md')
-  assert.match(official, /audited (?:on|at) 2026-12-16/i)
+  const { auditedAt } = JSON.parse(read('.github/upstream-watch.json'))
+  assert.match(auditedAt, /^\d{4}-\d{2}-\d{2}$/)
+  assert.match(official, new RegExp(`audited (?:on|at) ${auditedAt}`, 'i'))
   for (const status of ['released', 'merged', 'draft', 'conflicting', 'rejected', 'userland-only']) {
     assert.match(official, new RegExp(`\\b${status}\\b`, 'i'), `missing ${status} status`)
   }
