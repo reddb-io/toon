@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use reddb_io_toon::{Array, Value};
 
 use super::super::ast::Expr;
-use super::super::eval::Env;
+use super::super::eval::{finite_number as number_value, Env};
 use super::Builtin;
 
 const SECONDS_PER_DAY: f64 = 86_400.0;
@@ -130,12 +130,12 @@ fn datetime_input(input: &Value) -> Result<DateTime, String> {
 }
 
 fn parsed_datetime(array: &Array, error: &str) -> Result<DateTime, String> {
-    let values = array.values();
+    let Array::List(values) = array;
     if values.len() < 8 {
         return Err(error.to_owned());
     }
     let mut parts = [0_i64; 8];
-    for (slot, value) in parts.iter_mut().zip(&values) {
+    for (slot, value) in parts.iter_mut().zip(values) {
         *slot = integer_component(value).ok_or_else(|| error.to_owned())?;
     }
     Ok(DateTime {
@@ -251,17 +251,6 @@ fn datetime_value(datetime: DateTime) -> Value {
 
 fn integer_value(value: i64) -> Value {
     Value::Number(value.to_string())
-}
-
-fn number_value(value: f64) -> Value {
-    let encoded = if value.fract() == 0.0 {
-        format!("{value:.0}")
-    } else {
-        serde_json::Number::from_f64(value)
-            .expect("time values are finite")
-            .to_string()
-    };
-    Value::Number(encoded)
 }
 
 fn format_time(datetime: &DateTime, format: &str) -> Result<String, String> {

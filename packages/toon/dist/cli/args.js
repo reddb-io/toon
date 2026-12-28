@@ -79,7 +79,6 @@ export function parseCliArgs(argv) {
             }
             continue;
         }
-        // Short flags can be clustered. A value consumes the rest of the token.
         for (let position = 1; position < token.length; position++) {
             const letter = token[position];
             const name = ALIASES.get(letter);

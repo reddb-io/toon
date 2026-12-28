@@ -29,7 +29,7 @@ pub(super) const BUILTINS: &[Builtin] = &[
     Builtin::new("isnan", 0, |_, v, _| numeric_test(v, f64::is_nan)),
     Builtin::new("isinfinite", 0, |_, v, _| numeric_test(v, f64::is_infinite)),
     Builtin::new("iterables", 0, |_, v, _| select(v, iterable(v))),
-    Builtin::new("length", 0, eval::call_length),
+    Builtin::new("length", 0, |_, v, _| Ok(vec![eval::length(v)?])),
     Builtin::new("nan", 0, |_, _, _| Ok(vec![Value::Number("NaN".into())])),
     Builtin::new("nulls", 0, |_, v, _| select(v, matches!(v, Value::Null))),
     Builtin::new("numbers", 0, |_, v, _| {

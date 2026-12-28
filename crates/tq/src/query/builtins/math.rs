@@ -53,20 +53,11 @@ fn required_number(value: &Value) -> Result<f64, String> {
 }
 
 fn number_value(value: f64) -> Value {
-    let encoded = if value.is_nan() {
-        "NaN".to_owned()
-    } else if value == f64::INFINITY {
-        "inf".to_owned()
-    } else if value == f64::NEG_INFINITY {
-        "-inf".to_owned()
-    } else if value.fract() == 0.0 {
-        format!("{value:.0}")
+    if value.is_finite() {
+        super::super::eval::finite_number(value)
     } else {
-        serde_json::Number::from_f64(value)
-            .expect("finite f64 is a JSON number")
-            .to_string()
-    };
-    Value::Number(encoded)
+        Value::Number(value.to_string())
+    }
 }
 
 fn significand(value: f64) -> f64 {

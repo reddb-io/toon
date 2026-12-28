@@ -19,7 +19,9 @@ pub(super) const BUILTINS: &[Builtin] = &[
     Builtin::new("first", 1, |a, v, e| endpoint(a, v, e, false)),
     Builtin::new("flatten", 0, call_flatten),
     Builtin::new("flatten", 1, call_flatten),
-    Builtin::new("group_by", 1, eval::call_group_by),
+    Builtin::new("group_by", 1, |a, v, e| {
+        Ok(vec![eval::group_by(v, &a[0], e)?])
+    }),
     Builtin::new("index", 1, |a, v, e| {
         search_results(a, v, e, SearchResult::First)
     }),
@@ -31,10 +33,14 @@ pub(super) const BUILTINS: &[Builtin] = &[
     Builtin::new("last", 1, |a, v, e| endpoint(a, v, e, true)),
     Builtin::new("limit", 2, call_limit),
     Builtin::new("map", 1, eval::call_map),
-    Builtin::new("max", 0, call_max),
-    Builtin::new("max_by", 1, eval::call_max_by),
-    Builtin::new("min", 0, call_min),
-    Builtin::new("min_by", 1, eval::call_min_by),
+    Builtin::new("max", 0, |_, v, _| Ok(vec![min_max(v, true)?])),
+    Builtin::new("max_by", 1, |a, v, e| {
+        Ok(vec![eval::min_max_by(v, &a[0], e, true)?])
+    }),
+    Builtin::new("min", 0, |_, v, _| Ok(vec![min_max(v, false)?])),
+    Builtin::new("min_by", 1, |a, v, e| {
+        Ok(vec![eval::min_max_by(v, &a[0], e, false)?])
+    }),
     Builtin::new("nth", 1, call_nth),
     Builtin::new("nth", 2, call_nth),
     Builtin::new("range", 1, call_range),
@@ -45,10 +51,14 @@ pub(super) const BUILTINS: &[Builtin] = &[
         search_results(a, v, e, SearchResult::Last)
     }),
     Builtin::new("sort", 0, call_sort),
-    Builtin::new("sort_by", 1, eval::call_sort_by),
+    Builtin::new("sort_by", 1, |a, v, e| {
+        Ok(vec![eval::sort_by(v, &a[0], e, false)?])
+    }),
     Builtin::new("transpose", 0, call_transpose),
-    Builtin::new("unique", 0, eval::call_unique),
-    Builtin::new("unique_by", 1, call_unique_by),
+    Builtin::new("unique", 0, |_, v, _| Ok(vec![eval::unique(v)?])),
+    Builtin::new("unique_by", 1, |a, v, e| {
+        Ok(vec![eval::sort_by(v, &a[0], e, true)?])
+    }),
     Builtin::new("until", 2, |a, v, e| iterate_condition(a, v, e, false)),
     Builtin::new("while", 2, |a, v, e| iterate_condition(a, v, e, true)),
 ];
@@ -68,31 +78,17 @@ fn call_reverse(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String
     Ok(vec![Value::Array(Array::List(values))])
 }
 
-fn call_min(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    min_max(input, false).map(|value| vec![value])
-}
-
-fn call_max(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    min_max(input, true).map(|value| vec![value])
-}
-
 fn min_max(input: &Value, max: bool) -> Result<Value, String> {
-    let values = array_values(input, "value cannot be iterated over")?;
-    let selected = if max {
-        values.into_iter().max_by(compare_values)
-    } else {
-        values.into_iter().min_by(compare_values)
+    let Value::Array(Array::List(values)) = input else {
+        return Err("value cannot be iterated over".to_owned());
     };
-    Ok(selected.unwrap_or(Value::Null))
-}
-
-fn call_unique_by(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
-    let mut keyed = eval::keyed_array_values(input, &arguments[0], env)?;
-    keyed.sort_by(|left, right| compare_key_json(&left.0, &right.0));
-    keyed.dedup_by(|left, right| left.0 == right.0);
-    Ok(vec![Value::Array(Array::List(
-        keyed.into_iter().map(|(_, value)| value).collect(),
-    ))])
+    let compare = |a: &&Value, b: &&Value| compare_values(a, b);
+    let selected = if max {
+        values.iter().max_by(compare)
+    } else {
+        values.iter().min_by(compare)
+    };
+    Ok(selected.cloned().unwrap_or(Value::Null))
 }
 
 fn call_flatten(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
@@ -409,18 +405,17 @@ fn subslice_indices<T: PartialEq>(input: &[T], sought: &[T]) -> Vec<usize> {
 }
 
 fn call_transpose(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    let rows = match input {
-        Value::Array(array) => array.values(),
-        _ => return Err(cannot_index_with_number(input)),
-    };
-    let rows = rows
-        .into_iter()
-        .map(|row| match row {
-            Value::Array(array) => Ok(array.values()),
-            value => Err(cannot_index_with_number(&value)),
-        })
+    fn list(value: &Value) -> Result<&Vec<Value>, String> {
+        match value {
+            Value::Array(Array::List(items)) => Ok(items),
+            _ => Err(cannot_index_with_number(value)),
+        }
+    }
+    let rows = list(input)?
+        .iter()
+        .map(list)
         .collect::<Result<Vec<_>, _>>()?;
-    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let width = rows.iter().map(|row| row.len()).max().unwrap_or(0);
     let columns = (0..width)
         .map(|column| {
             Value::Array(Array::List(

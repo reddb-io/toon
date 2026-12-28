@@ -229,45 +229,20 @@ impl Expr {
                 }
                 Ok(output)
             }
-            Self::Binary(BinaryOp::And, left, right) => {
-                let left_values = left.eval(input, env)?;
-                if left_values.iter().all(|value| !is_truthy(value)) {
-                    return Ok(left_values
-                        .into_iter()
-                        .map(|_| Value::Bool(false))
-                        .collect());
-                }
-                let right_values = right.eval(input, env)?;
-                let mut output = Vec::new();
-                for left_value in left_values {
-                    if is_truthy(&left_value) {
-                        output.extend(
-                            right_values
-                                .iter()
-                                .map(|right_value| Value::Bool(is_truthy(right_value))),
-                        );
+            Self::Binary(op @ (BinaryOp::And | BinaryOp::Or), left, right) => {
+                let short_circuit = matches!(op, BinaryOp::Or);
+                let left = left.eval(input, env)?;
+                let mut output = Vec::with_capacity(left.len());
+                let mut evaluated = None;
+                for value in left {
+                    if is_truthy(&value) == short_circuit {
+                        output.push(Value::Bool(short_circuit));
                     } else {
-                        output.push(Value::Bool(false));
-                    }
-                }
-                Ok(output)
-            }
-            Self::Binary(BinaryOp::Or, left, right) => {
-                let left_values = left.eval(input, env)?;
-                if left_values.iter().all(is_truthy) {
-                    return Ok(left_values.into_iter().map(|_| Value::Bool(true)).collect());
-                }
-                let right_values = right.eval(input, env)?;
-                let mut output = Vec::new();
-                for left_value in left_values {
-                    if is_truthy(&left_value) {
-                        output.push(Value::Bool(true));
-                    } else {
-                        output.extend(
-                            right_values
-                                .iter()
-                                .map(|right_value| Value::Bool(is_truthy(right_value))),
-                        );
+                        let values = match &evaluated {
+                            Some(values) => values,
+                            None => evaluated.insert(right.eval(input, env)?),
+                        };
+                        output.extend(values.iter().map(|value| Value::Bool(is_truthy(value))));
                     }
                 }
                 Ok(output)
@@ -305,14 +280,23 @@ impl Expr {
             } => rest.eval(input, &env.define(name, parameters, body)),
             Self::Empty => Ok(Vec::new()),
             Self::Environment => Ok(vec![env.environment.clone()]),
-            Self::Field(base, key) => Ok(base
-                .eval(input, env)?
-                .into_iter()
-                .map(|value| match value {
+            Self::Field(base, key) => {
+                let field = |value: &Value| match value {
                     Value::Object(document) => document.get(key).cloned().unwrap_or(Value::Null),
                     _ => Value::Null,
-                })
-                .collect()),
+                };
+                if matches!(base.as_ref(), Self::Identity) {
+                    // Count the identity evaluation without cloning the whole object.
+                    let _depth = env.enter()?;
+                    Ok(vec![field(input)])
+                } else {
+                    Ok(base
+                        .eval(input, env)?
+                        .into_iter()
+                        .map(|value| field(&value))
+                        .collect())
+                }
+            }
             Self::Fold {
                 generator,
                 pattern,
@@ -421,14 +405,12 @@ impl Recovery {
         }
     }
 
-    fn from_result(result: Result<Vec<Value>, String>) -> Self {
-        match result {
-            Ok(values) => Self::success(values),
-            Err(error) => Self {
-                values: Vec::new(),
-                error: Some(error),
-            },
-        }
+    // A filter can emit values before failing. Process those values first
+    // and keep the first downstream error in preference to the upstream one.
+    fn then(self, next: impl Fn(&Value) -> Self) -> Self {
+        let mut result: Self = self.values.into_iter().map(|v| next(&v)).collect();
+        result.error = result.error.or(self.error);
+        result
     }
 
     fn finish(self) -> Result<Vec<Value>, String> {
@@ -436,18 +418,26 @@ impl Recovery {
     }
 }
 
+impl FromIterator<Recovery> for Recovery {
+    fn from_iter<T: IntoIterator<Item = Recovery>>(iter: T) -> Self {
+        let mut output = Self::success(Vec::new());
+        for next in iter {
+            output.values.extend(next.values);
+            if next.error.is_some() {
+                output.error = next.error;
+                break;
+            }
+        }
+        output
+    }
+}
+
 fn evaluate_recovering(expression: &Expr, input: &Value, env: &Env) -> Recovery {
     match expression {
-        Expr::Comma(expressions) => {
-            let mut recovery = Recovery::success(Vec::new());
-            for expression in expressions {
-                append_recovery(&mut recovery, evaluate_recovering(expression, input, env));
-                if recovery.error.is_some() {
-                    break;
-                }
-            }
-            recovery
-        }
+        Expr::Comma(expressions) => expressions
+            .iter()
+            .map(|expr| evaluate_recovering(expr, input, env))
+            .collect(),
         Expr::Conditional(branches, fallback) => {
             recover_conditional(branches, fallback, input, env)
         }
@@ -458,20 +448,16 @@ fn evaluate_recovering(expression: &Expr, input: &Value, env: &Env) -> Recovery 
             }
             recovery
         }
-        Expr::Pipe(left, right) => {
-            let left = evaluate_recovering(left, input, env);
-            let mut recovery = Recovery::success(Vec::new());
-            for value in left.values {
-                append_recovery(&mut recovery, evaluate_recovering(right, &value, env));
-                if recovery.error.is_some() {
-                    return recovery;
-                }
-            }
-            recovery.error = left.error;
-            recovery
-        }
+        Expr::Pipe(left, right) => evaluate_recovering(left, input, env)
+            .then(|value| evaluate_recovering(right, value, env)),
         Expr::Try(expression, handler) => recover_try(expression, handler.as_deref(), input, env),
-        expression => Recovery::from_result(expression.eval(input, env)),
+        expression => match expression.eval(input, env) {
+            Ok(values) => Recovery::success(values),
+            Err(error) => Recovery {
+                values: Vec::new(),
+                error: Some(error),
+            },
+        },
     }
 }
 
@@ -487,10 +473,9 @@ fn recover_try(expression: &Expr, handler: Option<&Expr>, input: &Value, env: &E
         return recovery;
     }
     if let Some(handler) = handler {
-        append_recovery(
-            &mut recovery,
-            evaluate_recovering(handler, &decode_error_payload(&error), env),
-        );
+        let caught = evaluate_recovering(handler, &decode_error_payload(&error), env);
+        recovery.values.extend(caught.values);
+        recovery.error = caught.error;
     }
     recovery
 }
@@ -504,26 +489,13 @@ fn recover_conditional(
     let Some(((condition, selected), remaining)) = branches.split_first() else {
         return evaluate_recovering(fallback, input, env);
     };
-    let condition = evaluate_recovering(condition, input, env);
-    let mut recovery = Recovery::success(Vec::new());
-    for value in condition.values {
-        let next = if is_truthy(&value) {
+    evaluate_recovering(condition, input, env).then(|value| {
+        if is_truthy(value) {
             evaluate_recovering(selected, input, env)
         } else {
             recover_conditional(remaining, fallback, input, env)
-        };
-        append_recovery(&mut recovery, next);
-        if recovery.error.is_some() {
-            return recovery;
         }
-    }
-    recovery.error = condition.error;
-    recovery
-}
-
-fn append_recovery(target: &mut Recovery, next: Recovery) {
-    target.values.extend(next.values);
-    target.error = next.error;
+    })
 }
 
 fn evaluate_conditional(
@@ -592,10 +564,6 @@ fn evaluate_object(
         .collect())
 }
 
-pub(super) fn call_add(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    evaluate_add(input).map(|value| vec![value])
-}
-
 pub(super) fn call_error(
     arguments: &[Expr],
     input: &Value,
@@ -612,18 +580,6 @@ pub(super) fn call_error(
     Err(encode_error_payload(&payload))
 }
 
-pub(super) fn call_from_entries(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    evaluate_from_entries(input).map(|value| vec![value])
-}
-
-pub(super) fn call_group_by(
-    arguments: &[Expr],
-    input: &Value,
-    env: &Env,
-) -> Result<Vec<Value>, String> {
-    evaluate_group_by(input, &arguments[0], env).map(|value| vec![value])
-}
-
 pub(super) fn call_has(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
     arguments[0]
         .eval(input, env)?
@@ -632,51 +588,15 @@ pub(super) fn call_has(arguments: &[Expr], input: &Value, env: &Env) -> Result<V
         .collect()
 }
 
-pub(super) fn call_join(
-    arguments: &[Expr],
-    input: &Value,
-    env: &Env,
-) -> Result<Vec<Value>, String> {
-    evaluate_join(
-        input,
-        &single_string_arg(&arguments[0], input, env, "join")?,
-    )
-    .map(|value| vec![value])
-}
-
-pub(super) fn call_keys(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    evaluate_keys(input).map(|value| vec![value])
-}
-
-pub(super) fn call_length(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    evaluate_length(input).map(|value| vec![value])
-}
-
 pub(super) fn call_map(arguments: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
-    let Value::Array(array) = input else {
+    let Value::Array(Array::List(array)) = input else {
         return Err("cannot iterate over non-array".to_owned());
     };
-    let mut values = Vec::new();
-    for value in array.values() {
-        values.extend(arguments[0].eval(&value, env)?);
+    let mut values = Vec::with_capacity(array.len());
+    for value in array {
+        values.extend(arguments[0].eval(value, env)?);
     }
     Ok(vec![Value::Array(Array::List(values))])
-}
-
-pub(super) fn call_max_by(
-    arguments: &[Expr],
-    input: &Value,
-    env: &Env,
-) -> Result<Vec<Value>, String> {
-    evaluate_min_max_by(input, &arguments[0], env, true).map(|value| vec![value])
-}
-
-pub(super) fn call_min_by(
-    arguments: &[Expr],
-    input: &Value,
-    env: &Env,
-) -> Result<Vec<Value>, String> {
-    evaluate_min_max_by(input, &arguments[0], env, false).map(|value| vec![value])
 }
 
 pub(super) fn call_not(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
@@ -697,61 +617,48 @@ pub(super) fn call_select(
     Ok(values)
 }
 
-pub(super) fn call_sort_by(
-    arguments: &[Expr],
-    input: &Value,
-    env: &Env,
-) -> Result<Vec<Value>, String> {
-    evaluate_sort_by(input, &arguments[0], env).map(|value| vec![value])
-}
-
-pub(super) fn call_split(
-    arguments: &[Expr],
-    input: &Value,
-    env: &Env,
-) -> Result<Vec<Value>, String> {
-    evaluate_split(
-        input,
-        &single_string_arg(&arguments[0], input, env, "split")?,
-    )
-    .map(|value| vec![value])
-}
-
-pub(super) fn call_to_entries(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    evaluate_to_entries(input).map(|value| vec![value])
-}
-
-pub(super) fn call_unique(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
-    evaluate_unique(input).map(|value| vec![value])
-}
-
-fn evaluate_add(input: &Value) -> Result<Value, String> {
-    let Value::Array(array) = input else {
+pub(super) fn add(input: &Value) -> Result<Value, String> {
+    let Value::Array(Array::List(array)) = input else {
         return Err("add cannot be applied to this value".to_owned());
     };
 
-    let mut values = array.values().into_iter();
-    let Some(mut total) = values.next() else {
+    let mut values = array.iter();
+    let Some(mut total) = values.next().cloned() else {
         return Ok(Value::Null);
     };
     for value in values {
-        total = add_values(&total, &value)?;
+        total = add_values(&total, value)?;
     }
     Ok(total)
 }
 
-fn evaluate_sort_by(input: &Value, filter: &Expr, env: &Env) -> Result<Value, String> {
-    let mut keyed = keyed_array_values(input, filter, env)?;
-    keyed.sort_by(|left, right| compare_key_json(&left.0, &right.0));
+pub(super) fn sort_by(
+    input: &Value,
+    filter: &Expr,
+    env: &Env,
+    unique: bool,
+) -> Result<Value, String> {
+    let mut keyed = sorted_array(input, filter, env)?;
+    if unique {
+        keyed.dedup_by(|left, right| left.0 == right.0);
+    }
     Ok(Value::Array(Array::List(
         keyed.into_iter().map(|(_, value)| value).collect(),
     )))
 }
 
-fn evaluate_group_by(input: &Value, filter: &Expr, env: &Env) -> Result<Value, String> {
+fn sorted_array(
+    input: &Value,
+    filter: &Expr,
+    env: &Env,
+) -> Result<Vec<(serde_json::Value, Value)>, String> {
     let mut keyed = keyed_array_values(input, filter, env)?;
     keyed.sort_by(|left, right| compare_key_json(&left.0, &right.0));
+    Ok(keyed)
+}
 
+pub(super) fn group_by(input: &Value, filter: &Expr, env: &Env) -> Result<Value, String> {
+    let keyed = sorted_array(input, filter, env)?;
     let mut groups: Vec<Value> = Vec::new();
     let mut current_key: Option<serde_json::Value> = None;
     let mut current_values = Vec::new();
@@ -771,7 +678,7 @@ fn evaluate_group_by(input: &Value, filter: &Expr, env: &Env) -> Result<Value, S
     Ok(Value::Array(Array::List(groups)))
 }
 
-fn evaluate_unique(input: &Value) -> Result<Value, String> {
+pub(super) fn unique(input: &Value) -> Result<Value, String> {
     let Value::Array(array) = input else {
         return Err("unique cannot be applied to this value".to_owned());
     };
@@ -782,26 +689,25 @@ fn evaluate_unique(input: &Value) -> Result<Value, String> {
     Ok(Value::Array(Array::List(values)))
 }
 
-fn evaluate_min_max_by(
+pub(super) fn min_max_by(
     input: &Value,
     filter: &Expr,
     env: &Env,
     max: bool,
 ) -> Result<Value, String> {
-    let keyed = keyed_array_values(input, filter, env)?;
+    let keyed = keyed_array_values(input, filter, env)?.into_iter();
+    let compare = |left: &(serde_json::Value, Value), right: &(serde_json::Value, Value)| {
+        compare_key_json(&left.0, &right.0)
+    };
     let selected = if max {
-        keyed
-            .into_iter()
-            .max_by(|left, right| compare_key_json(&left.0, &right.0))
+        keyed.max_by(compare)
     } else {
-        keyed
-            .into_iter()
-            .min_by(|left, right| compare_key_json(&left.0, &right.0))
+        keyed.min_by(compare)
     };
     Ok(selected.map(|(_, value)| value).unwrap_or(Value::Null))
 }
 
-pub(super) fn keyed_array_values(
+fn keyed_array_values(
     input: &Value,
     filter: &Expr,
     env: &Env,
@@ -828,7 +734,10 @@ pub(super) fn keyed_array_values(
 fn sort_key(filter: &Expr, input: &Value, env: &Env) -> Result<serde_json::Value, String> {
     let values = filter.eval(input, env)?;
     Ok(serde_json::Value::Array(
-        values.iter().map(Value::to_json_value).collect(),
+        values
+            .into_iter()
+            .map(|value| value.to_json_value())
+            .collect(),
     ))
 }
 
@@ -845,20 +754,22 @@ fn evaluate_has(input: &Value, key: &Value) -> Result<Value, String> {
     }
 }
 
-fn evaluate_to_entries(input: &Value) -> Result<Value, String> {
+pub(super) fn to_entries(input: &Value) -> Result<Value, String> {
     let entries = match input {
-        Value::Array(array) => array
-            .values()
-            .into_iter()
+        Value::Array(Array::List(items)) => items
+            .iter()
             .enumerate()
-            .map(|(index, value)| entry_value(Value::Number(index.to_string()), value))
+            .map(|(i, value)| entry_value(i.into(), value.to_json_value()))
             .collect(),
         Value::Object(document) => {
             let serde_json::Value::Object(map) = document.to_json_value() else {
                 unreachable!("document serializes as object");
             };
             map.into_iter()
-                .map(|(key, value)| entry_value(Value::String(key), Value::from_json_value(value)))
+                .map(|(key, value)| {
+                    let canonical = Value::from_json_value(value).to_json_value();
+                    entry_value(key.into(), canonical)
+                })
                 .collect()
         }
         _ => return Err("value has no keys".to_owned()),
@@ -866,39 +777,35 @@ fn evaluate_to_entries(input: &Value) -> Result<Value, String> {
     Ok(Value::Array(Array::List(entries)))
 }
 
-fn entry_value(key: Value, value: Value) -> Value {
+fn entry_value(key: serde_json::Value, value: serde_json::Value) -> Value {
     let mut object = serde_json::Map::new();
-    object.insert("key".to_owned(), key.to_json_value());
-    object.insert("value".to_owned(), value.to_json_value());
+    object.insert("key".to_owned(), key);
+    object.insert("value".to_owned(), value);
     Value::from_json_value(serde_json::Value::Object(object))
 }
 
-fn evaluate_from_entries(input: &Value) -> Result<Value, String> {
-    let Value::Array(array) = input else {
+pub(super) fn from_entries(input: &Value) -> Result<Value, String> {
+    let Value::Array(Array::List(array)) = input else {
         return Err("from_entries cannot be applied to this value".to_owned());
     };
 
     let mut object = serde_json::Map::new();
-    for entry in array.values() {
+    for entry in array {
         let Value::Object(document) = entry else {
             return Err(format!(
                 "Cannot index {} with string \"key\"",
-                value_kind(&entry)
+                value_kind(entry)
             ));
         };
-        let key = document
-            .get("key")
-            .or_else(|| document.get("Key"))
-            .or_else(|| document.get("name"))
-            .or_else(|| document.get("Name"))
-            .cloned()
-            .unwrap_or(Value::Null);
+        let key = ["key", "Key", "name", "Name"]
+            .into_iter()
+            .find_map(|name| document.get(name))
+            .unwrap_or(&Value::Null);
         let value = document
             .get("value")
             .or_else(|| document.get("Value"))
-            .cloned()
-            .unwrap_or(Value::Null);
-        object.insert(entry_key_string(&key)?, value.to_json_value());
+            .unwrap_or(&Value::Null);
+        object.insert(entry_key_string(key)?, value.to_json_value());
     }
 
     Ok(Value::from_json_value(serde_json::Value::Object(object)))
@@ -911,7 +818,8 @@ fn entry_key_string(value: &Value) -> Result<String, String> {
     }
 }
 
-fn evaluate_split(input: &Value, separator: &str) -> Result<Value, String> {
+pub(super) fn split(args: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
+    let separator = single_string_arg(&args[0], input, env, "split")?;
     let Value::String(value) = input else {
         return Err("split cannot be applied to this value".to_owned());
     };
@@ -923,14 +831,15 @@ fn evaluate_split(input: &Value, separator: &str) -> Result<Value, String> {
             .collect()
     } else {
         value
-            .split(separator)
+            .split(&separator)
             .map(|part| Value::String(part.to_owned()))
             .collect()
     };
-    Ok(Value::Array(Array::List(values)))
+    Ok(vec![Value::Array(Array::List(values))])
 }
 
-fn evaluate_join(input: &Value, separator: &str) -> Result<Value, String> {
+pub(super) fn join(args: &[Expr], input: &Value, env: &Env) -> Result<Vec<Value>, String> {
+    let separator = single_string_arg(&args[0], input, env, "join")?;
     let Value::Array(array) = input else {
         return Err("join cannot be applied to this value".to_owned());
     };
@@ -945,7 +854,7 @@ fn evaluate_join(input: &Value, separator: &str) -> Result<Value, String> {
             _ => Err("join cannot stringify this value".to_owned()),
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Value::String(parts.join(separator)))
+    Ok(vec![Value::String(parts.join(&separator))])
 }
 
 fn single_string_arg(
@@ -962,7 +871,7 @@ fn single_string_arg(
     }
 }
 
-fn evaluate_keys(input: &Value) -> Result<Value, String> {
+pub(super) fn keys(input: &Value, sorted: bool) -> Result<Value, String> {
     match input {
         Value::Array(array) => Ok(Value::Array(Array::List(
             (0..array.len())
@@ -973,17 +882,20 @@ fn evaluate_keys(input: &Value) -> Result<Value, String> {
             let serde_json::Value::Object(map) = document.to_json_value() else {
                 unreachable!("document serializes as object");
             };
-            let mut keys = map.keys().cloned().collect::<Vec<_>>();
-            keys.sort();
+            let mut keys = map.into_iter().map(|(key, _)| key).collect::<Vec<_>>();
+            if sorted {
+                keys.sort_unstable();
+            }
             Ok(Value::Array(Array::List(
                 keys.into_iter().map(Value::String).collect(),
             )))
         }
-        _ => Err("keys cannot be applied to this value".to_owned()),
+        _ if sorted => Err("keys cannot be applied to this value".to_owned()),
+        _ => Err("value has no keys".to_owned()),
     }
 }
 
-fn evaluate_length(input: &Value) -> Result<Value, String> {
+pub(super) fn length(input: &Value) -> Result<Value, String> {
     let length = match input {
         Value::Array(array) => array.len() as f64,
         Value::Null => 0.0,
@@ -1115,11 +1027,22 @@ pub(super) fn number_value(value: f64) -> Result<Value, String> {
     if !value.is_finite() {
         return Err("number is not finite".to_owned());
     }
+    Ok(finite_number(value))
+}
+
+pub(super) fn finite_number(value: f64) -> Value {
     if value.fract() == 0.0 {
-        Ok(Value::Number(format!("{value:.0}")))
+        // The integer formatter avoids decimal rounding for exact integers.
+        // Keep the float formatter for negative zero and out-of-range values.
+        if value.abs() <= (1_u64 << 53) as f64 && value.to_bits() != (-0.0_f64).to_bits() {
+            return Value::Number((value as i64).to_string());
+        }
+        Value::Number(format!("{value:.0}"))
     } else {
-        serde_json::Number::from_f64(value)
-            .map(|number| Value::Number(number.to_string()))
-            .ok_or_else(|| "number is not finite".to_owned())
+        Value::Number(
+            serde_json::Number::from_f64(value)
+                .expect("finite JSON number")
+                .to_string(),
+        )
     }
 }

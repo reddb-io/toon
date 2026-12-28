@@ -240,70 +240,72 @@ fn parse_delimiter(value: &str) -> Result<char, String> {
     }
 }
 
-pub(super) fn parse_trim_args(args: impl Iterator<Item = String>) -> Result<TrimOptions, String> {
-    let mut keep_last = None;
-    let mut in_place = false;
+// These subcommands accept options interleaved with one optional path.
+// Keep option errors ahead of path-count errors, even after a second path.
+fn file_args<I: Iterator<Item = String>>(
+    mut args: I,
+    usage: &str,
+    mut option: impl FnMut(&str, &mut I) -> Result<(), String>,
+) -> Result<Option<String>, String> {
     let mut positional = Vec::new();
-    let mut args = args;
-
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--keep-last" => {
-                let value = args.next().ok_or_else(|| TRIM_USAGE.to_owned())?;
-                let parsed = value
-                    .parse::<usize>()
-                    .map_err(|_| "`--keep-last` expects a non-negative integer".to_owned())?;
-                keep_last = Some(parsed);
-            }
-            "--in-place" => in_place = true,
             "--" => {
                 positional.extend(args);
                 break;
             }
-            value if value.starts_with('-') => return Err(TRIM_USAGE.to_owned()),
-            value => positional.push(value.to_owned()),
+            flag if flag.starts_with('-') => option(flag, &mut args)?,
+            _ => positional.push(arg),
         }
     }
-
     if positional.len() > 1 {
-        return Err(TRIM_USAGE.to_owned());
+        return Err(usage.to_owned());
     }
-    if in_place && positional.is_empty() {
+    Ok(positional.pop())
+}
+
+pub(super) fn parse_trim_args(args: impl Iterator<Item = String>) -> Result<TrimOptions, String> {
+    let mut keep_last = None;
+    let mut in_place = false;
+    let input_path = file_args(args, TRIM_USAGE, |flag, args| {
+        match flag {
+            "--keep-last" => {
+                let value = args.next().ok_or_else(|| TRIM_USAGE.to_owned())?;
+                keep_last = Some(
+                    value
+                        .parse()
+                        .map_err(|_| "`--keep-last` expects a non-negative integer".to_owned())?,
+                );
+            }
+            "--in-place" => in_place = true,
+            _ => return Err(TRIM_USAGE.to_owned()),
+        }
+        Ok(())
+    })?;
+    if in_place && input_path.is_none() {
         return Err("--in-place requires FILE".to_owned());
     }
 
     Ok(TrimOptions {
         keep_last: keep_last.ok_or_else(|| TRIM_USAGE.to_owned())?,
         in_place,
-        input_path: positional.pop(),
+        input_path,
     })
 }
 
 pub(super) fn parse_close_args(args: impl Iterator<Item = String>) -> Result<CloseOptions, String> {
     let mut interleaved = false;
-    let mut positional = Vec::new();
-    let mut args = args;
-
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--per-lane" => interleaved = false,
-            "--interleaved" => interleaved = true,
-            "--" => {
-                positional.extend(args);
-                break;
-            }
-            value if value.starts_with('-') => return Err(CLOSE_USAGE.to_owned()),
-            value => positional.push(value.to_owned()),
-        }
-    }
-
-    if positional.len() > 1 {
-        return Err(CLOSE_USAGE.to_owned());
-    }
-
+    let input_path = file_args(args, CLOSE_USAGE, |flag, _| {
+        interleaved = match flag {
+            "--per-lane" => false,
+            "--interleaved" => true,
+            _ => return Err(CLOSE_USAGE.to_owned()),
+        };
+        Ok(())
+    })?;
     Ok(CloseOptions {
         interleaved,
-        input_path: positional.pop(),
+        input_path,
     })
 }
 
@@ -378,11 +380,8 @@ pub(super) fn parse_jq_check_args(
 pub(super) fn parse_check_args(args: impl Iterator<Item = String>) -> Result<CheckOptions, String> {
     let mut input_format = None;
     let mut profile = ToonProfile::default();
-    let mut positional = Vec::new();
-    let mut args = args;
-
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
+    let input_path = file_args(args, CHECK_USAGE, |flag, args| {
+        match flag {
             "-p" => {
                 let format = args.next().ok_or_else(|| CHECK_USAGE.to_owned())?;
                 let format = parse_input_format(&format)?;
@@ -400,20 +399,10 @@ pub(super) fn parse_check_args(args: impl Iterator<Item = String>) -> Result<Che
             value if value.starts_with("--profile=") => {
                 profile = value["--profile=".len()..].parse()?
             }
-            "--" => {
-                positional.extend(args);
-                break;
-            }
-            value if value.starts_with('-') => return Err(CHECK_USAGE.to_owned()),
-            value => positional.push(value.to_owned()),
+            _ => return Err(CHECK_USAGE.to_owned()),
         }
-    }
-
-    if positional.len() > 1 {
-        return Err(CHECK_USAGE.to_owned());
-    }
-
-    let input_path = positional.pop();
+        Ok(())
+    })?;
     let input_format = input_format.unwrap_or_else(|| detect_input_format(input_path.as_deref()));
     if matches!(input_format, Format::Json | Format::Xml | Format::Yaml) {
         return Err(CHECK_USAGE.to_owned());
