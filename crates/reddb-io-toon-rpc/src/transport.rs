@@ -6,7 +6,6 @@
 //! byte streams with §8.1 framing), while a request/response transport ties an
 //! optional response document to each request (HTTP).
 
-use std::collections::VecDeque;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -52,7 +51,8 @@ pub trait RequestResponseTransport: Send + Sync + 'static {
 pub struct FrameReader<R> {
     inner: R,
     decoder: FrameDecoder,
-    ready: VecDeque<Vec<u8>>,
+    chunk: Box<[u8; 8192]>,
+    ready: std::vec::IntoIter<Vec<u8>>,
     ended: bool,
 }
 
@@ -65,7 +65,8 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
         Self {
             inner,
             decoder,
-            ready: VecDeque::new(),
+            chunk: Box::new([0; 8192]),
+            ready: Default::default(),
             ended: false,
         }
     }
@@ -74,22 +75,28 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
     /// boundary. A framing violation or a stream ending inside a frame is an
     /// error, and the stream cannot be resumed after it.
     pub async fn next_document(&mut self) -> Result<Option<Vec<u8>>, RpcError> {
-        let mut chunk = [0u8; 8192];
         loop {
-            if let Some(document) = self.ready.pop_front() {
+            if let Some(document) = self.ready.next() {
                 return Ok(Some(document));
             }
             if self.ended {
                 return Ok(None);
             }
-            let read = self.inner.read(&mut chunk).await.map_err(transport_error)?;
+            let read = self
+                .inner
+                .read(&mut *self.chunk)
+                .await
+                .map_err(transport_error)?;
             if read == 0 {
                 self.ended = true;
                 self.decoder.finish().map_err(transport_error)?;
                 continue;
             }
-            let documents = self.decoder.push(&chunk[..read]).map_err(transport_error)?;
-            self.ready.extend(documents);
+            self.ready = self
+                .decoder
+                .push(&self.chunk[..read])
+                .map_err(transport_error)?
+                .into_iter();
         }
     }
 }

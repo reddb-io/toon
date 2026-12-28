@@ -1,7 +1,7 @@
 use crate::error::{ErrorCode, RpcError};
 use crate::protocol::{Call, Message, Notification, Request, Response, TOONRPC_VERSION};
 use crate::types::{Id, Params};
-use reddb_io_toon::{Array, Value as ToonValue};
+use reddb_io_toon::{Array, Document, Value as ToonValue};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -92,12 +92,64 @@ pub fn to_wire(msg: &Message) -> Result<Vec<u8>, RpcError> {
         .map_err(|e| RpcError::SerializationError(format!("JSON serialize error: {}", e)))?;
     validate_core_value(&json_value).map_err(RpcError::SerializationError)?;
 
-    let toon_value = ToonValue::from_json_value(json_value);
+    encode_value(ToonValue::from_json_value(json_value))
+}
 
-    let text = reddb_io_toon::encode(&toon_value)
-        .map_err(|e| RpcError::SerializationError(format!("TOON encode error: {}", e)))?;
+fn encode_value(value: ToonValue) -> Result<Vec<u8>, RpcError> {
+    reddb_io_toon::encode(&value)
+        .map(String::into_bytes)
+        .map_err(|e| RpcError::SerializationError(format!("TOON encode error: {e}")))
+}
 
-    Ok(text.into_bytes())
+fn envelope() -> Document {
+    let mut doc = Document::default();
+    doc.set("toonrpc", ToonValue::String(TOONRPC_VERSION.to_owned()));
+    doc
+}
+
+fn toon_id(id: &Id) -> ToonValue {
+    match id {
+        Id::Null => ToonValue::Null,
+        Id::String(value) => ToonValue::String(value.clone()),
+        Id::Number(value) => ToonValue::Number(value.to_string()),
+    }
+}
+
+pub(crate) fn encode_client_call(
+    method: &str,
+    params: Params,
+    id: Option<&Id>,
+) -> Result<Vec<u8>, RpcError> {
+    validate_version_and_method(TOONRPC_VERSION, method).map_err(RpcError::SerializationError)?;
+    if let Some(Id::Number(value)) = id {
+        if value.unsigned_abs() > MAX_SAFE_INTEGER as u64 {
+            return Err(RpcError::SerializationError(format!(
+                "core integer is outside the safe range: {value}"
+            )));
+        }
+    }
+    let mut doc = envelope();
+    doc.set("method", ToonValue::String(method.to_owned()));
+    let params = match params {
+        Params::Absent => None,
+        Params::ByPosition(values) => Some(Value::Array(values)),
+        Params::ByName(values) => Some(Value::Object(values)),
+    };
+    if let Some(params) = params {
+        validate_core_value(&params).map_err(RpcError::SerializationError)?;
+        doc.set("params", ToonValue::from_json_value(params));
+    }
+    if let Some(id) = id {
+        doc.set("id", toon_id(id));
+    }
+    encode_value(ToonValue::Object(doc))
+}
+
+pub(crate) fn encode_validated_result(result: Value, id: &Id) -> Result<Vec<u8>, RpcError> {
+    let mut doc = envelope();
+    doc.set("result", ToonValue::from_json_value(result));
+    doc.set("id", toon_id(id));
+    encode_value(ToonValue::Object(doc))
 }
 
 fn validate_outbound_message(message: &Message) -> Result<(), String> {
@@ -217,7 +269,13 @@ pub(crate) fn validate_core_value(value: &Value) -> Result<(), String> {
         match value {
             Value::Array(values) => pending.extend(values),
             Value::Object(object) => pending.extend(object.values()),
-            Value::Number(number) => validate_number(&number.to_string())?,
+            Value::Number(number) => {
+                if !number.as_f64().is_some_and(|n| {
+                    n.is_finite() && (n.fract() != 0.0 || n.abs() <= MAX_SAFE_INTEGER)
+                }) {
+                    validate_number(&number.to_string())?;
+                }
+            }
             Value::Bool(_) | Value::Null | Value::String(_) => {}
         }
     }
@@ -274,4 +332,67 @@ fn validate_number(raw: &str) -> Result<(), String> {
         return Err(format!("core integer is outside the safe range: {raw}"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn client_codec_matches_public_wire_bytes_and_errors() {
+        for id in [
+            None,
+            Some(Id::Null),
+            Some(Id::Number(-9_007_199_254_740_991)),
+            Some(Id::String("id,\n\u{1f525}".into())),
+            Some(Id::Number(9_007_199_254_740_992)),
+        ] {
+            for params in [
+                Params::Absent,
+                Params::ByName(Default::default()),
+                Params::ByPosition(vec![json!({"z": 1.25, "a": ["\u{e1}", "\u{1f525}", null]})]),
+                Params::ByName(
+                    [("key".into(), json!(9_007_199_254_740_992_i64))]
+                        .into_iter()
+                        .collect(),
+                ),
+            ] {
+                for method in ["tools/call", ""] {
+                    let call = match id.clone() {
+                        Some(id) => Call::Request(Request::new(method.into(), params.clone(), id)),
+                        None => {
+                            Call::Notification(Notification::new(method.into(), params.clone()))
+                        }
+                    };
+                    assert_eq!(
+                        encode_client_call(method, params.clone(), id.as_ref())
+                            .map_err(|e| e.to_string()),
+                        to_wire(&Message::Single(call)).map_err(|e| e.to_string())
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn result_codec_matches_public_wire_bytes() {
+        for id in [
+            Id::Null,
+            Id::String("id,\n\u{1f525}".into()),
+            Id::Number(-25),
+        ] {
+            for value in [
+                Value::Null,
+                json!({"z": "x: y", "a": 12, "b": ["\u{e1}rvore", true, "\u{1f525}"]}),
+                json!([{"a": 123}, {"a": -0.25}]),
+            ] {
+                let response = Response::success(value.clone(), id.clone());
+                assert_eq!(
+                    encode_validated_result(value, &id).unwrap(),
+                    to_wire(&Message::SingleResponse(response)).unwrap()
+                );
+            }
+        }
+    }
 }

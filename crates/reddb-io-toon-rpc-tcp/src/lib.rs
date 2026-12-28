@@ -19,6 +19,7 @@ pub async fn connect_tcp(addr: impl ToSocketAddrs) -> Result<TcpTransport, RpcEr
     let stream = TcpStream::connect(addr)
         .await
         .map_err(|error| RpcError::TransportError(error.to_string()))?;
+    let _ = stream.set_nodelay(true);
     let (reader, writer) = stream.into_split();
     Ok(FramedTransport::new(reader, writer))
 }
@@ -40,6 +41,7 @@ async fn serve_stream(
     limits: Limits,
     shutdown: Shutdown,
 ) {
+    let _ = stream.set_nodelay(true);
     let dispatcher = dispatcher.with_max_batch_length(limits.max_batch_length);
     let (reader, writer) = stream.into_split();
     let _ = serve_framed_with(reader, writer, &dispatcher, &limits, shutdown).await;

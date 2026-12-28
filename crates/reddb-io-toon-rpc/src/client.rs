@@ -19,8 +19,8 @@ use tokio::task::JoinHandle;
 
 use crate::error::{Error, RpcError};
 use crate::limits::Limits;
-use crate::protocol::{Call, Message, Notification, Request, Response};
-use crate::serialization::{decode_wire_value, response_from_toon};
+use crate::protocol::Response;
+use crate::serialization::{decode_wire_value, encode_client_call, response_from_toon};
 use crate::transport::{DuplexTransport, RequestResponseTransport};
 use crate::types::{Id, Params, Value};
 
@@ -239,8 +239,7 @@ impl Client {
     /// reported as an unknown-ID diagnostic.
     pub async fn notify(&self, method: &str, params: Params) -> Result<(), ClientError> {
         drop(self.inner.open_state()?);
-        let notification = Notification::new(method.to_owned(), params);
-        let document = crate::to_wire(&Message::Single(Call::Notification(notification)))
+        let document = encode_client_call(method, params, None)
             .map_err(|error| ClientError::InvalidCall(error.to_string()))?;
         self.inner.transmit(None, document).await
     }
@@ -320,8 +319,7 @@ impl Inner {
             state.next_id += 1;
             Id::Number(state.next_id - 1)
         };
-        let request = Request::new(method.to_owned(), params, id.clone());
-        let document = crate::to_wire(&Message::Single(Call::Request(request)))
+        let document = encode_client_call(method, params, Some(&id))
             .map_err(|error| ClientError::InvalidCall(error.to_string()))?;
         let (settle, settled) = oneshot::channel();
         state.pending.insert(id.clone(), settle);
