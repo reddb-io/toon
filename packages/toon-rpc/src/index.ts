@@ -16,6 +16,7 @@ import type {
   Response,
   ResponseError,
 } from './protocol.js';
+import { strictUtf8Decoder, utf8Encoder } from './internal.js';
 import { RpcError } from './rpc-error.js';
 import { DEFAULT_LIMITS } from './limits.js';
 
@@ -51,7 +52,7 @@ export class Server {
   async handle(raw: Uint8Array): Promise<Uint8Array> {
     let text: string;
     try {
-      text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+      text = strictUtf8Decoder.decode(raw);
     } catch {
       return encodeResponse(parseError('Input is not valid UTF-8'));
     }
@@ -234,5 +235,5 @@ function encodeToonBatch(responses: Response[]): Uint8Array {
 }
 
 function encodeResponse(response: Response | Response[]): Uint8Array {
-  return new TextEncoder().encode(encode(response as unknown as JsonValue));
+  return utf8Encoder.encode(encode(response as unknown as JsonValue));
 }

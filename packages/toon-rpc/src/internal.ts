@@ -1,6 +1,9 @@
 import type { TransportOperationOptions } from './transport.js';
 import { DEFAULT_LIMITS, resolveLimits, type Limits } from './limits.js';
 
+export const utf8Encoder = new TextEncoder();
+export const strictUtf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
 /**
  * Single-consumer document queue backing every duplex transport's receive
  * iterator: producers push complete documents, exactly one consumer drains

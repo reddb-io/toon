@@ -401,3 +401,13 @@ test('a single unencodable tool result gets a correlated error and the server st
     else assert.equal(response.result, key);
   }
 });
+
+test('UTF-8 failures and BOMs stay local to one document', async () => {
+  const { server } = fixtureServer();
+  const request = new TextEncoder().encode('\uFEFF' + encode({ toonrpc: '1.0', method: 'ok', id: 3 }));
+  for (const bytes of [[0xe2, 0x82], [0xac], [0xff]]) {
+    const invalid = decoded(await server.handle(Uint8Array.from(bytes)));
+    assert.equal(invalid.error.code, -32700);
+    assert.deepEqual(decoded(await server.handle(request)).result, { ok: true });
+  }
+});

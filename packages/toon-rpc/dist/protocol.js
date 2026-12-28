@@ -27,7 +27,8 @@ function isPlainContainer(value, array) {
     if (getPrototypeOf(prototype) !== null)
         return false;
     const keys = ownKeys(prototype);
-    return keys.length === objectPrototypeKeys.length && objectPrototypeKeys.every((key) => keys.includes(key));
+    return keys.length === objectPrototypeKeys.length &&
+        objectPrototypeKeys.every((key, i) => keys[i] === key || keys.includes(key));
 }
 function inspectContainer(source, omitUndefinedProperties, budget) {
     const array = arrayIsArray(source);

@@ -79,7 +79,8 @@ function isPlainContainer(value: object, array: boolean): boolean {
   if (prototype === null) return !array;
   if (getPrototypeOf(prototype) !== null) return false;
   const keys = ownKeys(prototype);
-  return keys.length === objectPrototypeKeys.length && objectPrototypeKeys.every((key) => keys.includes(key));
+  return keys.length === objectPrototypeKeys.length &&
+    objectPrototypeKeys.every((key, i) => keys[i] === key || keys.includes(key));
 }
 
 function inspectContainer(

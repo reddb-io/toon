@@ -1,6 +1,6 @@
 import { decode, encode } from '@reddb-io/toon';
 import { TOONRPC_VERSION, isId, snapshotRequestObject, snapshotResponse, } from './protocol.js';
-import { asTransportError as asError } from './internal.js';
+import { asTransportError as asError, strictUtf8Decoder, utf8Encoder } from './internal.js';
 import { RpcError } from './rpc-error.js';
 import { DEFAULT_LIMITS } from './limits.js';
 export class ClientClosedError extends Error {
@@ -217,7 +217,7 @@ export class Client {
     processDocument(document, scope) {
         let value;
         try {
-            const text = new TextDecoder('utf-8', { fatal: true }).decode(document);
+            const text = strictUtf8Decoder.decode(document);
             value = decode(text);
         }
         catch (error) {
@@ -333,7 +333,7 @@ function encodeRequest(method, params, id) {
     const request = snapshotRequestObject(source);
     if (!request)
         throw new TypeError('Invalid TOON-RPC request');
-    return new TextEncoder().encode(encode(request));
+    return utf8Encoder.encode(encode(request));
 }
 function validateTimeout(timeoutMs) {
     if (timeoutMs === undefined)

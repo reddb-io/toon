@@ -78,8 +78,6 @@ fn call_base64(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String>
     )])
 }
 
-/// jq stops at the first padding byte, accepts nonzero unused bits, and
-/// replaces malformed UTF-8. Preserve its separate final-sextet diagnostic.
 fn call_base64d(_: &[Expr], input: &Value, _: &Env) -> Result<Vec<Value>, String> {
     const DECODER: general_purpose::GeneralPurpose = general_purpose::GeneralPurpose::new(
         &alphabet::STANDARD,

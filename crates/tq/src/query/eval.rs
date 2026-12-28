@@ -286,7 +286,6 @@ impl Expr {
                     _ => Value::Null,
                 };
                 if matches!(base.as_ref(), Self::Identity) {
-                    // Count the identity evaluation without cloning the whole object.
                     let _depth = env.enter()?;
                     Ok(vec![field(input)])
                 } else {
@@ -405,8 +404,6 @@ impl Recovery {
         }
     }
 
-    // A filter can emit values before failing. Process those values first
-    // and keep the first downstream error in preference to the upstream one.
     fn then(self, next: impl Fn(&Value) -> Self) -> Self {
         let mut result: Self = self.values.into_iter().map(|v| next(&v)).collect();
         result.error = result.error.or(self.error);
@@ -1032,8 +1029,6 @@ pub(super) fn number_value(value: f64) -> Result<Value, String> {
 
 pub(super) fn finite_number(value: f64) -> Value {
     if value.fract() == 0.0 {
-        // The integer formatter avoids decimal rounding for exact integers.
-        // Keep the float formatter for negative zero and out-of-range values.
         if value.abs() <= (1_u64 << 53) as f64 && value.to_bits() != (-0.0_f64).to_bits() {
             return Value::Number((value as i64).to_string());
         }

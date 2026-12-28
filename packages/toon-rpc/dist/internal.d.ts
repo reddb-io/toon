@@ -1,5 +1,7 @@
 import type { TransportOperationOptions } from './transport.js';
 import { type Limits } from './limits.js';
+export declare const utf8Encoder: TextEncoder;
+export declare const strictUtf8Decoder: TextDecoder;
 /**
  * Single-consumer document queue backing every duplex transport's receive
  * iterator: producers push complete documents, exactly one consumer drains

@@ -240,8 +240,6 @@ fn parse_delimiter(value: &str) -> Result<char, String> {
     }
 }
 
-// These subcommands accept options interleaved with one optional path.
-// Keep option errors ahead of path-count errors, even after a second path.
 fn file_args<I: Iterator<Item = String>>(
     mut args: I,
     usage: &str,

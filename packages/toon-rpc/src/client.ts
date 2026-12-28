@@ -8,7 +8,7 @@ import {
 } from './protocol.js';
 import type { CoreValue, Id, Params, Response } from './protocol.js';
 import type { ClientTransport } from './transport.js';
-import { asTransportError as asError } from './internal.js';
+import { asTransportError as asError, strictUtf8Decoder, utf8Encoder } from './internal.js';
 import { RpcError } from './rpc-error.js';
 import { DEFAULT_LIMITS } from './limits.js';
 
@@ -279,7 +279,7 @@ export class Client {
   private processDocument(document: Uint8Array, scope?: ResponseScope): void {
     let value: unknown;
     try {
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(document);
+      const text = strictUtf8Decoder.decode(document);
       value = decode(text);
     } catch (error) {
       this.diagnostic({ reason: 'parse-error', error });
@@ -388,7 +388,7 @@ function encodeRequest(method: string, params: Params | undefined, id?: Id): Uin
   };
   const request = snapshotRequestObject(source);
   if (!request) throw new TypeError('Invalid TOON-RPC request');
-  return new TextEncoder().encode(encode(request as unknown as JsonValue));
+  return utf8Encoder.encode(encode(request as unknown as JsonValue));
 }
 
 function validateTimeout(timeoutMs: number | undefined): number | undefined {

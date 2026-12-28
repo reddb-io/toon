@@ -15,7 +15,6 @@ enum ColumnKind<'a> {
     ChildTable(Vec<Column<'a>>),
 }
 
-/// Nested field groups are canonical, so there is no switch for them.
 fn tabular_shape<'a>(rows: &[&'a Value], options: &EncodeOptions) -> Option<Vec<Column<'a>>> {
     if options.object_array_columns {
         if let Some(width) = matrix_column_shape(rows) {

@@ -1,5 +1,6 @@
 import { decode, encode } from '@reddb-io/toon';
 import { TOONRPC_VERSION, isUnicodeScalarString, snapshotCoreValue, snapshotErrorObject, snapshotRequestObject, snapshotResponse, } from './protocol.js';
+import { strictUtf8Decoder, utf8Encoder } from './internal.js';
 import { RpcError } from './rpc-error.js';
 import { DEFAULT_LIMITS } from './limits.js';
 export * from './protocol.js';
@@ -21,7 +22,7 @@ export class Server {
     async handle(raw) {
         let text;
         try {
-            text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+            text = strictUtf8Decoder.decode(raw);
         }
         catch {
             return encodeResponse(parseError('Input is not valid UTF-8'));
@@ -198,6 +199,6 @@ function encodeToonBatch(responses) {
     }
 }
 function encodeResponse(response) {
-    return new TextEncoder().encode(encode(response));
+    return utf8Encoder.encode(encode(response));
 }
 //# sourceMappingURL=index.js.map
