@@ -85,20 +85,34 @@ function delay(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms).unref?.());
 }
 /** Serve one framed byte stream; returns its graceful close. */
-function serveFramedStream(handler, input, output, limits, destroy, flushBeforeClose) {
+function serveFramedStream(handler, input, output, limits, destroy, batchWrites = false) {
     const decoder = new FrameDecoder({ maxFrameBytes: limits.maxFrameBytes });
     let closing = false;
+    let ending;
+    const endOutput = () => (ending ??= new Promise((resolve) => {
+        if (output.writableFinished || output.destroyed)
+            return resolve();
+        const done = () => {
+            output.off('finish', done);
+            output.off('close', done);
+            resolve();
+        };
+        output.once('finish', done);
+        output.once('close', done);
+        if (!output.writableEnded)
+            output.end();
+    }));
     const lane = new DocumentLane(handler, limits, () => {
         closing = true;
         input.pause();
-        if (flushBeforeClose)
-            flushBeforeClose();
-        else
-            destroy();
+        if (!batchWrites)
+            return destroy();
+        if (!ending)
+            void endOutput().then(destroy);
     }, destroy);
     const reply = (answer) => {
         const frame = encodeFrame(answer);
-        if (!flushBeforeClose) {
+        if (!batchWrites) {
             return new Promise((resolve, reject) => {
                 output.write(frame, (error) => (error ? reject(error) : resolve()));
             });
@@ -139,9 +153,7 @@ function serveFramedStream(handler, input, output, limits, destroy, flushBeforeC
     const finish = () => (finished ??= (async () => {
         lane.stopTimer();
         await lane.idle();
-        if (output.writableEnded)
-            return;
-        await new Promise((resolve) => output.end(resolve));
+        await endOutput();
     })());
     input.on('end', () => void finish());
     input.on('error', destroy);
@@ -166,7 +178,7 @@ export async function serveTcp(handler, options = {}) {
     const connections = new Set();
     const tcp = net.createServer({ noDelay: true }, (socket) => {
         const destroy = () => socket.destroy();
-        const close = serveFramedStream(handler, socket, socket, limits, destroy, () => socket.destroySoon());
+        const close = serveFramedStream(handler, socket, socket, limits, destroy, true);
         const connection = { close, destroy };
         connections.add(connection);
         socket.on('close', () => connections.delete(connection));
