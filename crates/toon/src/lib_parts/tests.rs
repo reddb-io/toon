@@ -3,6 +3,28 @@ mod tests {
     use super::{Document, EncodeOptions, Value};
 
     #[test]
+    fn decoder_keeps_shallow_work_local_and_isolates_deep_grammar() {
+        let thread = || std::thread::current().id();
+        let here = thread();
+        let message = format!("result:\n  text: \"{}\"\nid: 23", "a\\n".repeat(8192));
+        assert_eq!(super::on_decoder_stack(&message, thread), here);
+        for marker in ["\n", "[", "{"] {
+            assert_ne!(super::on_decoder_stack(&marker.repeat(48), thread), here);
+        }
+    }
+
+    #[test]
+    fn escapes_mixed_ascii_controls_without_changing_unicode_boundaries() {
+        let text = format!("a\u{100}{}\"\\\u{1f980}", (0..32).map(char::from).collect::<String>());
+        let value = Value::String(text);
+        let encoded = super::encode(&value).unwrap();
+        assert!(encoded.contains("\\u0000\\u0001"));
+        assert!(encoded.contains("\\u000f\\u0010"));
+        assert!(encoded.ends_with("\\u001f\\\"\\\\\u{1f980}\""));
+        assert_eq!(super::decode(&encoded).unwrap(), value);
+    }
+
+    #[test]
     fn parses_flat_fields_and_serializes_canonical_toon() {
         let document = Document::parse("name : Ada\nactive: true\ncount: 3\n").unwrap();
 

@@ -169,10 +169,14 @@ impl Drop for EventDecoder {
     }
 }
 
-/// Runs `work` on a scoped worker with the decoder's stack, so the recursive
-/// grammar has room for deep documents whichever thread the caller is on (a
-/// spawned thread defaults to 2 MiB, where 1000 levels overflow).
-fn on_decoder_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+fn on_decoder_stack<T: Send>(input: &str, work: impl FnOnce() -> T + Send) -> T {
+    const INLINE_STRUCTURE_LIMIT: usize = 12;
+    if memchr::memchr3_iter(b'\n', b'[', b'{', input.as_bytes())
+        .nth(INLINE_STRUCTURE_LIMIT)
+        .is_none()
+    {
+        return work();
+    }
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(EVENT_DECODER_STACK_SIZE)
@@ -230,7 +234,7 @@ pub fn decode_events(
     input: &str,
     options: &DecodeStreamOptions,
 ) -> (Vec<ToonEvent>, Option<ParseError>) {
-    on_decoder_stack(|| collect_events(input, options))
+    on_decoder_stack(input, || collect_events(input, options))
 }
 
 fn collect_events(input: &str, options: &DecodeStreamOptions) -> (Vec<ToonEvent>, Option<ParseError>) {
@@ -244,7 +248,7 @@ fn decode_events_for_truncation(
     input: &str,
     options: &DecodeStreamOptions,
 ) -> (Option<ParseError>, Option<ArraySpanState>) {
-    on_decoder_stack(|| scan_for_truncation(input, options))
+    on_decoder_stack(input, || scan_for_truncation(input, options))
 }
 
 fn scan_for_truncation(
