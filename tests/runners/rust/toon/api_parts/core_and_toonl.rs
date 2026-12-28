@@ -439,6 +439,17 @@ fn toonl_reader_restores_mixed_lanes_from_serialized_and_legacy_cursors() {
 }
 
 #[test]
+fn a_tagged_append_can_follow_an_anonymous_tail_on_the_next_resume() {
+    let input = b"[]<a>{y}:\n[]{x}:\n1\n2\na:3\n";
+    let mut reader = ToonlReader::new(lines(input));
+    reader.next().unwrap().unwrap();
+    let mut tail = ToonlReader::resume_from_bytes(&input[..input.len() - 4], reader.cursor().unwrap()).unwrap();
+    assert_eq!(tail.next().unwrap().unwrap().to_json_value(), json!({"x": 2}));
+    let mut append = ToonlReader::resume_from_bytes(input, tail.cursor().unwrap()).unwrap();
+    assert_eq!(append.next().unwrap().unwrap().to_json_value(), json!({"y": 3}));
+}
+
+#[test]
 fn toonl_reader_resumes_across_continuation_headers() {
     let input = b"[]{id,name}:\n1,Ada\n2,Linus\n[~]{id,name}:\n3,Grace\n[=3]\n";
     let mut reader = ToonlReader::new(lines(input));

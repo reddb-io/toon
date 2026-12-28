@@ -236,6 +236,16 @@ test('ToonlReader restores mixed lanes and the latest tagged schema from legacy 
   }
 })
 
+test('an anonymous tail can be followed by a tagged append on the next resume', async () => {
+  const prefix = '[]<a>{y}:\n[]{x}:\n1\n'
+  const first = new ToonlReader(prefix)
+  await first[Symbol.asyncIterator]().next()
+  const tail = new ToonlReader(Buffer.from(prefix + '2\n'), { cursor: first.cursor })
+  assert.deepEqual((await tail[Symbol.asyncIterator]().next()).value, { x: 2 })
+  const append = new ToonlReader(Buffer.from(prefix + '2\na:3\n'), { cursor: tail.cursor })
+  assert.deepEqual((await append[Symbol.asyncIterator]().next()).value, { y: 3 })
+})
+
 test('ToonlReader resumes across continuation headers', async () => {
   const stream = '[]{id,name}:\n1,Ada\n2,Linus\n[~]{id,name}:\n3,Grace\n[=3]\n'
   const reader = new ToonlReader(stream)

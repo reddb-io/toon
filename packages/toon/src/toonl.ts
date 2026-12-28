@@ -614,8 +614,12 @@ export class ToonlReader {
         throw toonlError(0, 'cursor resume requires a string or Uint8Array source')
       }
       validateResumeBytes(bytes, this.#cursor)
-      restoreTaggedLanes(this.#state, bytes.subarray(0, this.#cursor.byteOffset))
-      source = TEXT_DECODER.decode(bytes.subarray(this.#cursor.byteOffset))
+      const offset = this.#cursor.byteOffset
+      const suffix = bytes.subarray(offset)
+      if (suffix.length >= offset || suffix.includes(0x3a)) {
+        restoreTaggedLanes(this.#state, bytes.subarray(0, offset))
+      }
+      source = TEXT_DECODER.decode(suffix)
     }
 
     let partial = ''

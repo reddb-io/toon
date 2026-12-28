@@ -677,6 +677,9 @@ impl ToonlRowReader<std::io::Cursor<Vec<u8>>> {
             tagged_lanes: HashMap::new(),
             finished: false,
         };
+        if suffix.len() < prefix.len() && memchr::memchr(b':', suffix).is_none() {
+            return Ok(reader);
+        }
         let prefix = prefix.strip_prefix(b"\xef\xbb\xbf").unwrap_or(prefix);
         for start in memchr::memmem::find_iter(prefix, b"[]<") {
             if start != 0 && prefix[start - 1] != b'\n' {
