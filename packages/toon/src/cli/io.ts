@@ -25,9 +25,10 @@ export type InputSource = { type: 'stdin' } | { type: 'file', path: string }
 const WRITE_BATCH_BYTES = 64 * 1024
 
 /** UTF-8 validity is independent of TOON's grammar recovery mode. */
-async function* readText(source: InputSource, io: CliIo, ignoreBOM = false): AsyncIterable<string> {
+async function* readText(source: InputSource, io: CliIo, format: 'json' | 'toon'): AsyncIterable<string> {
   const stream = source.type === 'stdin' ? io.stdin() : createReadStream(source.path)
-  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM })
+  const preserveBOM = format === 'toon' || source.type === 'file'
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: preserveBOM })
   for await (const chunk of stream) {
     yield typeof chunk === 'string' ? decodeUtf8(decoder) + chunk : decodeUtf8(decoder, chunk)
   }
@@ -38,7 +39,7 @@ async function* readText(source: InputSource, io: CliIo, ignoreBOM = false): Asy
 /** Read JSON in full, preserving a file's BOM just as fs.readFile did. */
 export async function readInput(source: InputSource, io: CliIo): Promise<string> {
   let text = ''
-  for await (const chunk of readText(source, io, source.type === 'file')) text += chunk
+  for await (const chunk of readText(source, io, 'json')) text += chunk
   return text
 }
 
@@ -47,7 +48,7 @@ export async function* readLinesFromSource(
   io: CliIo,
 ): AsyncIterable<string> {
   let buffer = ''
-  for await (const chunk of readText(source, io)) {
+  for await (const chunk of readText(source, io, 'toon')) {
     buffer += chunk
     let index: number
 

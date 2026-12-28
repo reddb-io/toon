@@ -8,7 +8,10 @@ three-minute limit. It does not compile products or run full test suites.
 
 Integration/browser tests, coverage, benchmarks, cross-platform matrices and
 operational deployments are available through `workflow_dispatch`. They are
-not required PR statuses. Recurring validation and watcher schedules are off.
+not required PR statuses. Recurring checks default to off. The single
+exception available by opt-in is the read-only upstream drift report. Set the
+repository variable `ENABLE_WEEKLY_UPSTREAM_CHECK=true` to run it each
+Monday at 10:23 UTC. It has a five-minute limit and never writes issues.
 Existing issue/comment routing remains available; releases only react to
 intentional version tags, release events or an explicit manual action.
 Artifact source/version/checksum and publication checks stay with publication.
@@ -36,7 +39,7 @@ identity and version requirements; this policy does not publish anything itself.
 | `red-issues-needs-triage.yml` | issues |
 | `release.yml` | push, workflow_dispatch |
 | `toon-diff.yml` | workflow_dispatch |
-| `upstream-drift.yml` | workflow_dispatch |
+| `upstream-drift.yml` | workflow_dispatch, weekly when enabled |
 | `upstream-release-watch.yml` | workflow_dispatch |
 
 ## Platform switches

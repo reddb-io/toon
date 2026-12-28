@@ -68,6 +68,35 @@ test('stdio: framed calls over a pair of pipes', async () => {
   await client.close();
 });
 
+test('TCP: concurrent tool lookups preserve IDs across bursts and large replies', { timeout: 30000 }, async () => {
+  const server = new Server();
+  const diagnostics = [];
+  const value = (i) => ({ key: i, text: 'récit\n🦀'.repeat(i % 127 === 0 ? 8192 : 1) });
+  server.register('tools/call', async ({ name, key }) => {
+    if (name !== 'lookup') throw new Error('unexpected tool');
+    return value(key);
+  });
+  const handle = await serveTcp(server);
+  const client = new Client(new TcpTransport({ host: '127.0.0.1', port: handle.address.port }), {
+    onDiagnostic: (d) => diagnostics.push(d),
+  });
+  try {
+    for (let offset = 0; offset < 1024; offset += 64) {
+      const keys = Array.from({ length: 64 }, (_, i) => offset + i);
+      const requests = keys.map((key) =>
+        client.call('tools/call', { name: 'lookup', key }, { id: key % 2 ? String(key) : key })
+      );
+      assert.equal(client.pendingCallCount, 64);
+      assert.deepEqual(await Promise.all(requests), keys.map(value));
+      assert.equal(client.pendingCallCount, 0);
+    }
+    assert.deepEqual(diagnostics, []);
+  } finally {
+    await client.close();
+    await handle.close();
+  }
+});
+
 test('stdio: a notification gets no frame back', async () => {
   const toServer = new PassThrough();
   const toClient = new PassThrough();

@@ -92,7 +92,7 @@ export class TcpTransport {
                 socket.once('connect', onConnect);
             socket.on('data', (chunk) => {
                 try {
-                    for (const document of this.decoder.push(new Uint8Array(chunk))) {
+                    for (const document of this.decoder.push(chunk)) {
                         this.documents.push(document);
                     }
                 }

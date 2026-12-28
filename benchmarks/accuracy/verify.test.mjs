@@ -134,6 +134,23 @@ test('questions are derived from the generated data', () => {
   )
 })
 
+test('the field-order answer matches both serialized inputs', () => {
+  const suite = createBenchmarkSuite()
+  const expected = suite.questions.find(({ id }) => id === 'employees-fields').expected
+  const documents = encodeBenchmarkDocuments(suite, [
+    { id: 'toon-js', format: 'toon', encode },
+    { id: 'json-compact', format: 'json', encode: JSON.stringify },
+  ]).filter(({ datasetId }) => datasetId === 'employees')
+  assert.equal(documents.length, 2)
+  for (const { format, text } of documents) {
+    if (format === 'toon') {
+      assert.equal(text.split('\n', 1)[0], `employees[24]{${expected.join(',')}}:`)
+    }
+    const { employees } = format === 'toon' ? decode(text) : JSON.parse(text)
+    for (const employee of employees) assert.deepEqual(Object.keys(employee), expected)
+  }
+})
+
 test('post-encode corruption preserves TOON declarations and changes rows', () => {
   const suite = createBenchmarkSuite()
   const documents = encodeBenchmarkDocuments(suite, [

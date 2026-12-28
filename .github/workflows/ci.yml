@@ -117,6 +117,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ inputs.release_sha || github.sha }}
+          submodules: true
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:

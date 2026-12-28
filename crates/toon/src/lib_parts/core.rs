@@ -355,6 +355,7 @@ pub struct ToonlWriter<W> {
     writer: W,
     delimiter: char,
     fields: Option<Vec<String>>,
+    unique_fields: bool,
     header_fields: Option<String>,
     fields_by_shape: BTreeMap<Vec<String>, Vec<String>>,
     tagged_lanes: HashMap<String, TaggedToonlWriterLane>,
@@ -369,6 +370,8 @@ pub struct ToonlWriter<W> {
 #[derive(Debug, Default)]
 struct TaggedToonlWriterLane {
     fields: Option<Vec<String>>,
+    unique_fields: bool,
+    fields_from_record: bool,
     fields_by_shape: BTreeMap<Vec<String>, Vec<String>>,
 }
 

@@ -73,8 +73,11 @@ function normalizeChildren(value, context, depth) {
         return Array.from(value, child);
     const result = {};
     if (value instanceof Map) {
-        for (const [key, nested] of value)
-            setKey(result, String(key), child(nested));
+        for (const [key, nested] of value) {
+            const name = String(key);
+            assertNoLoneSurrogate(name, 'object key');
+            setKey(result, name, child(nested));
+        }
         return result;
     }
     for (const key of Object.keys(value)) {

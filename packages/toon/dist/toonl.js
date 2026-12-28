@@ -13,7 +13,7 @@ const CURSOR_ANCHOR_LIMIT = 64;
 const TAGGED_LANE_LIMIT = 8;
 const TAG_PATTERN = /^[A-Za-z0-9_-]+$/;
 const TEXT_ENCODER = new TextEncoder();
-const TEXT_DECODER = new TextDecoder();
+const TEXT_DECODER = new TextDecoder('utf-8', { ignoreBOM: true });
 function requireTransformStream() {
     if (typeof TransformStream === 'undefined') {
         throw toonlError(0, 'Web Streams API is not available in this runtime');
@@ -111,46 +111,35 @@ function assertContinuation(open, header, lineNumber) {
         throw toonlError(lineNumber, 'continuation header mismatch');
     }
 }
-/** Splits a row into raw (still-encoded) cells, validating arity and each scalar. */
-function parseRow(line, delimiter, expectedCells, lineNumber) {
+function parseRow(line, segment, lineNumber, records) {
     let cells;
     try {
-        cells = splitDelimited(line, delimiter, lineNumber);
+        cells = splitDelimited(line, segment.delimiter, lineNumber);
     }
     catch (error) {
         throw asToonlError(error);
     }
-    if (cells.length !== expectedCells) {
+    if (cells.length !== segment.fields.length) {
         throw toonlError(lineNumber, 'row arity mismatch');
     }
-    for (const cell of cells) {
-        try {
-            parseToonlScalar(cell, lineNumber);
-        }
-        catch (error) {
-            throw asToonlError(error);
+    const record = records ? {} : null;
+    try {
+        for (let i = 0; i < cells.length; i++) {
+            const value = parseToonlScalar(cells[i], lineNumber);
+            if (record !== null)
+                setKey(record, segment.fields[i], value);
         }
     }
-    return cells;
-}
-/** Decodes a raw row into a record keyed by the segment's fields. */
-function rowRecord(fields, cells, lineNumber) {
-    const record = {};
-    fields.forEach((field, index) => {
-        try {
-            setKey(record, field, parseToonlScalar(cells[index], lineNumber));
-        }
-        catch (error) {
-            throw asToonlError(error);
-        }
-    });
-    return record;
+    catch (error) {
+        throw asToonlError(error);
+    }
+    return record ?? cells;
 }
 /**
  * Classifies one non-blank line against the open segment. Returns the segment
  * transition so both the buffered and the streaming decoder share one grammar.
  */
-function classifyLine(line, lineNumber, open) {
+function classifyLine(line, lineNumber, open, taggedLanes, records) {
     if (line.startsWith('- ')) {
         throw toonlError(lineNumber, 'reserved line prefix');
     }
@@ -177,14 +166,14 @@ function classifyLine(line, lineNumber, open) {
     }
     const tagged = taggedRowPrefix(line, lineNumber);
     if (tagged !== null) {
-        const lane = open?.taggedLanes?.get(tagged.tag);
+        const lane = taggedLanes.get(tagged.tag);
         if (lane === undefined) {
             throw toonlError(lineNumber, 'unknown tag');
         }
         return {
             kind: 'tagged-row',
             tag: tagged.tag,
-            cells: parseRow(tagged.cellsText, lane.delimiter, lane.fields.length, lineNumber),
+            row: parseRow(tagged.cellsText, lane, lineNumber, records),
         };
     }
     if (open === null || open.delimiter === undefined) {
@@ -192,7 +181,7 @@ function classifyLine(line, lineNumber, open) {
     }
     return {
         kind: 'row',
-        cells: parseRow(line, open.delimiter, open.fields.length, lineNumber),
+        row: parseRow(line, open, lineNumber, records),
     };
 }
 // ---------------------------------------------------------------------------
@@ -212,6 +201,8 @@ function parseStreamInternal(input, options = {}) {
     let anonymousDeclared = false;
     let sawTaggedSyntax = false;
     function appendInterleavedRow(segment, row) {
+        if (!options.preserveInterleaving)
+            return;
         const last = interleavedSegments.at(-1);
         if (last !== undefined &&
             last.lane === segment.lane &&
@@ -269,16 +260,7 @@ function parseStreamInternal(input, options = {}) {
         if (line === '') {
             return;
         }
-        const open = anonymous === null
-            ? { taggedLanes: lanes }
-            : {
-                delimiter: anonymous.delimiter,
-                fields: anonymous.fields,
-                fieldText: anonymous.fieldText,
-                rowCount: anonymous.rows.length,
-                taggedLanes: lanes,
-            };
-        const step = classifyLine(line, lineNumber, open);
+        const step = classifyLine(line, lineNumber, anonymous, lanes, options.records);
         if (step.kind === 'trailer') {
             pushAnonymousSegment();
             anonymous = null;
@@ -303,6 +285,7 @@ function parseStreamInternal(input, options = {}) {
                 delimiter: step.header.delimiter,
                 fields: step.header.fields,
                 fieldText: step.header.fieldText,
+                rowCount: 0,
                 rows: [],
             };
             return;
@@ -310,19 +293,20 @@ function parseStreamInternal(input, options = {}) {
         if (step.kind === 'tagged-row') {
             sawTaggedSyntax = true;
             const segment = lanes.get(step.tag).current;
-            segment.rows.push(step.cells);
-            appendInterleavedRow(segment, step.cells);
+            segment.rows.push(step.row);
+            appendInterleavedRow(segment, step.row);
             return;
         }
         if (anonymous === null) {
             throw toonlError(lineNumber, 'row before header');
         }
-        anonymous.rows.push(step.cells);
-        appendInterleavedRow(anonymous, step.cells);
+        anonymous.rows.push(step.row);
+        anonymous.rowCount += 1;
+        appendInterleavedRow(anonymous, step.row);
     });
     if (!sawTaggedSyntax) {
         pushAnonymousSegment();
-        return options.preserveInterleaving === true ? anonymousSegments : anonymousSegments;
+        return anonymousSegments;
     }
     const output = [];
     pushAnonymousSegment();
@@ -344,7 +328,7 @@ export function parseStream(input) {
 }
 /** Every row of every segment, decoded into records. */
 export function parseRecords(input) {
-    return parseStreamInternal(input).flatMap((segment) => segment.rows.map((row) => rowRecord(segment.fields, row, 0)));
+    return parseStreamInternal(input, { records: true }).flatMap((segment) => segment.rows);
 }
 /**
  * Closes the stream: each segment becomes one canonical TOON document, so a
@@ -372,27 +356,22 @@ export function closeTransformInterleaved(input) {
 // ---------------------------------------------------------------------------
 // Streaming decode
 // ---------------------------------------------------------------------------
-async function* toLines(source) {
+async function* decodedChunks(source) {
     if (typeof source === 'string') {
-        yield* splitLines(source);
+        yield source;
         return;
     }
-    // Chunks may split anywhere, so hold a partial line back until its newline
-    // arrives. Whatever remains at EOF is a final line without a trailing newline.
-    let buffer = '';
+    if (source instanceof Uint8Array) {
+        yield TEXT_DECODER.decode(source);
+        return;
+    }
+    const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
     for await (const chunk of source) {
-        buffer += typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk);
-        let newline = buffer.indexOf('\n');
-        while (newline !== -1) {
-            const line = buffer.slice(0, newline);
-            yield line.endsWith('\r') ? line.slice(0, -1) : line;
-            buffer = buffer.slice(newline + 1);
-            newline = buffer.indexOf('\n');
-        }
+        yield chunkText(decoder, chunk, true);
     }
-    if (buffer !== '') {
-        yield buffer.endsWith('\r') ? buffer.slice(0, -1) : buffer;
-    }
+    const tail = decoder.decode();
+    if (tail)
+        yield tail;
 }
 /**
  * Decodes a TOONL stream record by record, without ever holding the stream in
@@ -414,6 +393,7 @@ function createDecodeState(cursor = null) {
         activeHeaderLine: cursor ? cursor.activeHeaderLine : null,
         rowsSinceHeader: cursor ? cursor.rowsSinceHeader : 0,
         anchor: cursor?.anchor ?? null,
+        lastLine: null,
         taggedLanes: new Map(),
     };
 }
@@ -430,7 +410,7 @@ function parseCursorHeader(cursor) {
     if (typeof cursor.activeHeaderLine !== 'string' || cursor.activeHeaderLine === '') {
         throw toonlError(0, 'invalid cursor activeHeaderLine');
     }
-    const header = parseHeaderLine(cursor.activeHeaderLine.replace(/\r?\n$/, '').replace(/ +$/, ''), 0);
+    const header = parseHeaderLine(cursor.activeHeaderLine.replace(/\r\n?$|\n$/, '').replace(/ +$/, ''), 0);
     if (header === null || header.continuation || header.tag !== null) {
         throw toonlError(0, 'invalid cursor activeHeaderLine');
     }
@@ -445,28 +425,29 @@ function bytesOf(text) {
     return TEXT_ENCODER.encode(text);
 }
 function byteLength(text) {
-    return bytesOf(text).length;
+    return /[^\x00-\x7f]/.test(text) ? bytesOf(text).length : text.length;
 }
-function cursorAnchor(lineStartOffset, rawLine) {
-    if (rawLine.length <= CURSOR_ANCHOR_LIMIT) {
-        return { byteOffset: lineStartOffset, bytes: rawLine };
-    }
-    const bytes = bytesOf(rawLine);
-    const start = Math.max(0, bytes.length - CURSOR_ANCHOR_LIMIT);
+function cursorAnchor(state) {
+    if (state.lastLine === null)
+        return state.anchor;
+    const bytes = bytesOf(state.lastLine);
+    let start = Math.max(0, bytes.length - CURSOR_ANCHOR_LIMIT);
+    while ((bytes[start] & 0xc0) === 0x80)
+        start++;
     return {
-        byteOffset: lineStartOffset + start,
-        bytes: TEXT_DECODER.decode(bytes.slice(start)),
+        byteOffset: state.byteOffset - bytes.length + start,
+        bytes: TEXT_DECODER.decode(bytes.subarray(start)),
     };
 }
 function currentCursor(state) {
-    if (state.activeHeaderLine === null) {
+    if (state.activeHeaderLine === null)
         return null;
-    }
+    const anchor = cursorAnchor(state);
     return {
         byteOffset: state.byteOffset,
         activeHeaderLine: state.activeHeaderLine,
         rowsSinceHeader: state.rowsSinceHeader,
-        ...(state.anchor === null ? {} : { anchor: state.anchor }),
+        ...(anchor === null ? {} : { anchor: { ...anchor } }),
     };
 }
 function validateResumeBytes(bytes, cursor) {
@@ -494,17 +475,36 @@ function sourceBytesForResume(source) {
     }
     return null;
 }
-function consumeDecodeLine(state, line, rawLine = `${line}\n`, lineStartOffset = state.byteOffset) {
-    state.lineNumber += 1;
-    state.byteOffset = lineStartOffset + byteLength(rawLine);
-    state.anchor = cursorAnchor(lineStartOffset, rawLine);
-    if (line === '') {
-        return undefined;
+function openTaggedLane(state, header) {
+    const { tag, delimiter, fields, fieldText } = header;
+    if (!state.taggedLanes.has(tag) && state.taggedLanes.size >= TAGGED_LANE_LIMIT) {
+        throw toonlError(state.lineNumber, 'too many tagged lanes');
     }
-    const open = state.open === null
-        ? { taggedLanes: state.taggedLanes }
-        : { ...state.open, taggedLanes: state.taggedLanes };
-    const step = classifyLine(line, state.lineNumber, open);
+    state.taggedLanes.set(tag, { delimiter, fields, fieldText, rowCount: 0 });
+}
+function restoreTaggedLanes(state, prefix) {
+    const first = prefix[0] === 0xef && prefix[1] === 0xbb && prefix[2] === 0xbf ? 3 : 0;
+    for (let i = prefix.indexOf(0x5b, first); i !== -1; i = prefix.indexOf(0x5b, i + 1)) {
+        if ((i !== first && prefix[i - 1] !== 10) || prefix[i + 1] !== 0x5d || prefix[i + 2] !== 0x3c)
+            continue;
+        const newline = prefix.indexOf(10, i);
+        const line = TEXT_DECODER.decode(prefix.subarray(i, newline === -1 ? prefix.length : newline));
+        openTaggedLane(state, parseHeaderLine(line.replace(/\r$/, ''), 0));
+    }
+}
+function consumeDecodeLine(state, line, rawLine = undefined) {
+    state.lineNumber += 1;
+    if (rawLine !== undefined) {
+        state.lastLine = rawLine;
+        if (state.byteOffset === 0 && rawLine.startsWith('\uFEFF')) {
+            line = line.slice(1);
+            rawLine = rawLine.slice(1);
+        }
+        state.byteOffset += byteLength(state.lastLine);
+    }
+    if (line === '')
+        return undefined;
+    const step = classifyLine(line, state.lineNumber, state.open, state.taggedLanes, true);
     if (step.kind === 'trailer') {
         state.open = null;
         return undefined;
@@ -513,7 +513,7 @@ function consumeDecodeLine(state, line, rawLine = `${line}\n`, lineStartOffset =
         return undefined;
     }
     if (step.kind === 'header') {
-        state.activeHeaderLine = normalizeHeaderLine(step.header);
+        state.activeHeaderLine = rawLine ?? normalizeHeaderLine(step.header);
         state.rowsSinceHeader = 0;
         state.open = {
             delimiter: step.header.delimiter,
@@ -524,51 +524,17 @@ function consumeDecodeLine(state, line, rawLine = `${line}\n`, lineStartOffset =
         return undefined;
     }
     if (step.kind === 'tag-header') {
-        const tag = step.header.tag;
-        if (!state.taggedLanes.has(tag) && state.taggedLanes.size >= TAGGED_LANE_LIMIT) {
-            throw toonlError(state.lineNumber, 'too many tagged lanes');
-        }
-        state.taggedLanes.set(tag, {
-            delimiter: step.header.delimiter,
-            fields: step.header.fields,
-            fieldText: step.header.fieldText,
-            rowCount: 0,
-        });
+        openTaggedLane(state, step.header);
         return undefined;
     }
     if (step.kind === 'tagged-row') {
-        const lane = state.taggedLanes.get(step.tag);
-        lane.rowCount += 1;
-        return rowRecord(lane.fields, step.cells, state.lineNumber);
+        state.taggedLanes.get(step.tag).rowCount += 1;
     }
-    state.open.rowCount += 1;
-    state.rowsSinceHeader += 1;
-    return rowRecord(state.open.fields, step.cells, state.lineNumber);
-}
-async function* toLineEntries(source, initialByteOffset = 0) {
-    let byteOffset = initialByteOffset;
-    if (typeof source === 'string') {
-        const hadTrailingNewline = source.endsWith('\n');
-        const rawLines = source.split('\n');
-        if (hadTrailingNewline) {
-            rawLines.pop();
-        }
-        for (let index = 0; index < rawLines.length; index += 1) {
-            const raw = rawLines[index];
-            const rawLine = `${raw}${index < rawLines.length - 1 || hadTrailingNewline ? '\n' : ''}`;
-            const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
-            const lineStartOffset = byteOffset;
-            byteOffset += byteLength(rawLine);
-            yield { line, rawLine, lineStartOffset };
-        }
-        return;
+    else {
+        state.open.rowCount += 1;
+        state.rowsSinceHeader += 1;
     }
-    for await (const line of toLines(source)) {
-        const rawLine = `${line}\n`;
-        const lineStartOffset = byteOffset;
-        byteOffset += byteLength(rawLine);
-        yield { line, rawLine, lineStartOffset };
-    }
+    return step.row;
 }
 export class ToonlReader {
     #source;
@@ -580,26 +546,43 @@ export class ToonlReader {
         this.#state = createDecodeState(this.#cursor);
     }
     get cursor() {
-        const cursor = currentCursor(this.#state);
-        return cursor === null ? null : JSON.parse(JSON.stringify(cursor));
+        return currentCursor(this.#state);
     }
     async *[Symbol.asyncIterator]() {
         let source = this.#source;
-        let initialByteOffset = 0;
         if (this.#cursor !== null) {
             const bytes = sourceBytesForResume(source);
             if (bytes === null) {
                 throw toonlError(0, 'cursor resume requires a string or Uint8Array source');
             }
             validateResumeBytes(bytes, this.#cursor);
-            source = TEXT_DECODER.decode(bytes.slice(this.#cursor.byteOffset));
-            initialByteOffset = this.#cursor.byteOffset;
-        }
-        for await (const { line, rawLine, lineStartOffset } of toLineEntries(source, initialByteOffset)) {
-            const record = consumeDecodeLine(this.#state, line, rawLine, lineStartOffset);
-            if (record !== undefined) {
-                yield record;
+            const offset = this.#cursor.byteOffset;
+            const suffix = bytes.subarray(offset);
+            if (suffix.length >= offset || suffix.includes(0x3a)) {
+                restoreTaggedLanes(this.#state, bytes.subarray(0, offset));
             }
+            source = TEXT_DECODER.decode(suffix);
+        }
+        let partial = '';
+        for await (const chunk of decodedChunks(source)) {
+            let start = 0;
+            let newline;
+            while ((newline = chunk.indexOf('\n', start)) !== -1) {
+                const raw = partial + chunk.slice(start, newline + 1);
+                partial = '';
+                start = newline + 1;
+                const line = raw.slice(0, raw.endsWith('\r\n') ? -2 : -1);
+                const record = consumeDecodeLine(this.#state, line, raw);
+                if (record !== undefined)
+                    yield record;
+            }
+            partial += chunk.slice(start);
+        }
+        if (partial !== '') {
+            const line = partial.endsWith('\r') ? partial.slice(0, -1) : partial;
+            const record = consumeDecodeLine(this.#state, line, partial);
+            if (record !== undefined)
+                yield record;
         }
     }
 }
@@ -817,7 +800,9 @@ function recordFields(record) {
 function shapeKey(fields) {
     return JSON.stringify([...fields].sort());
 }
-function canonicalFieldsForShape(fields, fieldsByShape) {
+function canonicalFieldsForShape(fields, fieldsByShape, previous) {
+    if (sameFields(previous, fields))
+        return previous;
     const key = shapeKey(fields);
     const canonical = fieldsByShape.get(key);
     if (canonical !== undefined) {
@@ -879,7 +864,7 @@ export class ToonlEncoder {
         this.#chunks.push(row);
         this.#rowCount += 1;
         this.#rowsSinceContinuation += 1;
-        this.#bytesSinceContinuation += row.length;
+        this.#bytesSinceContinuation += byteLength(row);
     }
     /** Appends a record, which must carry exactly this segment's fields. */
     pushRow(record) {
@@ -955,7 +940,7 @@ export function encodeToonlLines({ delimiter = DOCUMENT_DELIMITER, trailer = tru
             if (taggedLanes.size >= TAGGED_LANE_LIMIT) {
                 throw toonlError(0, 'too many tagged lanes');
             }
-            lane = { fields: null, fieldsByShape: new Map() };
+            lane = { fields: null, lastFields: null, fieldsByShape: new Map() };
             taggedLanes.set(tag, lane);
         }
         return lane;
@@ -965,9 +950,9 @@ export function encodeToonlLines({ delimiter = DOCUMENT_DELIMITER, trailer = tru
             if (ended) {
                 throw toonlError(0, 'TOONL encoder is closed');
             }
-            const next = canonicalFieldsForShape(recordFields(record), fieldsByShape);
+            const next = canonicalFieldsForShape(recordFields(record), fieldsByShape, fields);
             let output = '';
-            if (fields === null || fields.length !== next.length || fields.some((f, i) => f !== next[i])) {
+            if (fields !== next) {
                 output += closeSegment();
                 fields = next;
                 fieldText = headerFieldText(delimiter, fields);
@@ -982,7 +967,8 @@ export function encodeToonlLines({ delimiter = DOCUMENT_DELIMITER, trailer = tru
             output += row;
             rowCount += 1;
             rowsSinceContinuation += 1;
-            bytesSinceContinuation += row.length;
+            if (continuationEveryBytes !== undefined)
+                bytesSinceContinuation += byteLength(row);
             return output;
         },
         declareLane(tag, declaredFields) {
@@ -1003,12 +989,13 @@ export function encodeToonlLines({ delimiter = DOCUMENT_DELIMITER, trailer = tru
                 throw toonlError(0, 'TOONL encoder is closed');
             }
             const lane = ensureTaggedLane(tag);
-            const next = canonicalFieldsForShape(recordFields(record), lane.fieldsByShape);
-            const fieldText = headerFieldText(DOCUMENT_DELIMITER, next);
+            const next = canonicalFieldsForShape(recordFields(record), lane.fieldsByShape, lane.lastFields);
+            lane.lastFields = next;
             const cells = next.map((field) => primitiveText(record[field], DOCUMENT_DELIMITER));
             let output = '';
             if (!sameFields(lane.fields, next)) {
                 lane.fields = next;
+                const fieldText = headerFieldText(DOCUMENT_DELIMITER, next);
                 output += taggedHeaderText(tag, fieldText);
             }
             return `${output}${tag}:${cells.join(DOCUMENT_DELIMITER)}\n`;

@@ -210,3 +210,36 @@ test('the experimental reviver frontier flags both PR merge and released-success
   assert.equal(repository.conformance.rerunRequired, true)
   assert.equal(report.hasDrift, true)
 })
+
+test('unknown mergeability and closed PR conflicts do not create drift', () => {
+  const audited = checkpoint()
+  const current = snapshot()
+  current.items['toon-format/spec#47'].state.conflict = null
+  audited.watchlist['toon-format/toon#294'].lastAuditedState.status = 'merged'
+  current.items['toon-format/toon#294'].state = { status: 'merged', draft: false, conflict: true }
+  assert.equal(evaluateDrift(audited, current).hasDrift, false)
+})
+
+test('published pins and each registry move independently of main and of upstream', () => {
+  const audited = checkpoint()
+  audited.publication = { repository: 'reddb-io/toon' }
+  const current = snapshot()
+  current.publication = {
+    tag: 'v0.31.0',
+    pins: { 'toon-format/spec': 'spec-head', 'toon-format/toon': 'toon-head' },
+    versions: { '@reddb-io/toon': '0.31.0', 'reddb-io-toon': '0.31.0', 'reddb-io-tq': '0.31.0' },
+  }
+  assert.equal(evaluateDrift(audited, current).hasDrift, false)
+  for (const property of ['pins', 'versions']) {
+    for (const key of Object.keys(current.publication[property])) {
+      const stale = structuredClone(current)
+      stale.publication[property][key] = 'old'
+      const report = evaluateDrift(audited, stale)
+      assert.equal(report.hasDrift, true)
+      assert.equal(report.repositories.some(({ conformance }) => conformance.rerunRequired), false)
+      assert.ok(renderReport(report).includes(`${key}: old (expected`))
+      delete stale.publication[property][key]
+      assert.throws(() => evaluateDrift(audited, stale), /missing/)
+    }
+  }
+})

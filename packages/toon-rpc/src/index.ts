@@ -80,15 +80,26 @@ export class Server {
       return encodeResponse(invalidRequest('batch too large'));
     }
 
+    if (!isBatch) {
+      const response = await this.dispatchEntry(value);
+      if (response === undefined) return new Uint8Array(0);
+      const snapshot = snapshotResponse(response) ?? internalError(response.id);
+      try {
+        return encodeResponse(snapshot);
+      } catch {
+        return encodeResponse(internalError(response.id));
+      }
+    }
+
     const responses: Response[] = [];
     for (const entry of entries) {
       const response = await this.dispatchEntry(entry);
-      if (response !== undefined) responses.push(preflightToonResponse(response, isBatch));
+      if (response !== undefined) responses.push(preflightBatchEntry(response));
     }
 
     // All entries were notifications — nothing goes back on the wire.
     if (responses.length === 0) return new Uint8Array(0);
-    return isBatch ? encodeToonBatch(responses) : encodeResponse(responses[0]!);
+    return encodeToonBatch(responses);
   }
 
   /**
@@ -193,11 +204,11 @@ function isHandlerErrorCode(code: unknown): code is number {
   );
 }
 
-function preflightToonResponse(response: Response, batch: boolean): Response {
+function preflightBatchEntry(response: Response): Response {
   const snapshot = snapshotResponse(response);
   if (snapshot !== undefined) {
     try {
-      encode((batch ? toonBatchProbe(snapshot) : snapshot) as unknown as JsonValue);
+      encode(toonBatchProbe(snapshot) as unknown as JsonValue);
       return snapshot;
     } catch {
       // Fall through to a shallow, correlated Internal Error.
@@ -205,7 +216,7 @@ function preflightToonResponse(response: Response, batch: boolean): Response {
   }
 
   const fallback = snapshotResponse(internalError(response.id))!;
-  encode((batch ? toonBatchProbe(fallback) : fallback) as unknown as JsonValue);
+  encode(toonBatchProbe(fallback) as unknown as JsonValue);
   return fallback;
 }
 

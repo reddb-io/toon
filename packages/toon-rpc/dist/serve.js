@@ -87,7 +87,7 @@ function serveFramedStream(handler, input, output, limits, destroy) {
         if (closing)
             return;
         armIdle();
-        const bytes = typeof chunk === 'string' ? new TextEncoder().encode(chunk) : new Uint8Array(chunk);
+        const bytes = typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk;
         let documents;
         try {
             documents = decoder.push(bytes);

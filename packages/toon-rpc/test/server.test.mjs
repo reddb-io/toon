@@ -388,3 +388,16 @@ test('TOON preflight includes the final root depth and isolates a deep batch res
   });
   assert.deepEqual(batch[1], { toonrpc: '1.0', result: 'sibling', id: 2 });
 });
+
+test('a single unencodable tool result gets a correlated error and the server stays usable', async () => {
+  const server = new Server();
+  let deep = null;
+  for (let depth = 0; depth < 1001; depth++) deep = { next: deep };
+  server.register('tools/call', async ({ key }) => key === 'deep' ? deep : key);
+  for (const key of ['deep', 'normal']) {
+    const response = await handleValue(server, { toonrpc: '1.0', method: 'tools/call', params: { key }, id: key });
+    assert.equal(response.id, key);
+    if (key === 'deep') assert.equal(response.error.code, -32603);
+    else assert.equal(response.result, key);
+  }
+});

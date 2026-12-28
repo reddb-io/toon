@@ -5,7 +5,7 @@ A command-line query tool for TOON documents — the `jq`/`yq` equivalent for th
 ## Language
 
 **TOON**:
-The public Token-Oriented Object Notation spec ([toonformat.dev](https://toonformat.dev)); `tq` targets strict adherence to it, not an internal dialect. Baseline: spec v4.1.
+The public Token-Oriented Object Notation spec ([toonformat.dev](https://toonformat.dev)). The canonical profile of `tq` targets spec v4.4.0.
 _Avoid_: "reddb TOON", internal supersets
 
 **Format terms** (tabular form, list form, keyed tabular form, nested field group, field list, header span, arrays of uniform objects):

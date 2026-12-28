@@ -6,7 +6,8 @@
  */
 
 import assert from 'node:assert/strict'
-import { readdirSync } from 'node:fs'
+import { linkSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import test, { after } from 'node:test'
 
 import { ToonDecodeError, encode } from '../dist/index.js'
@@ -224,6 +225,47 @@ test('`--no-strict` admits tab indentation that strict decoding rejects', async 
   const strict = await runCliInProcess(['--decode', '--strict'], { stdin: 'a:\n\tb: 1\n' })
 
   assert.equal(strict.exitCode, 1)
+})
+
+test('TOON decoding strips exactly one initial BOM from files and chunked stdin', async () => {
+  const input = Buffer.from('\ufeff\ufeffa: 1\n\ufeffb: 2\na: 3')
+  const cwd = createDirectory({ 'input.toon': input })
+  const stdin = [input.subarray(0, 1), input.subarray(1, 5), input.subarray(5)]
+  for (const mode of ['--strict', '--no-strict']) {
+    for (const source of [[], ['input.toon']]) {
+      const run = await runCliInProcess(['-d', mode, ...source], { cwd, stdin })
+      assert.equal(run.exitCode, 0, run.stderr)
+      assert.deepEqual(JSON.parse(run.stdout), { '\ufeffa': 1, '\ufeffb': 2, a: 3 })
+      const check = await runCliInProcess(['-d', '--check', mode, ...source], { cwd, stdin })
+      assert.equal(check.exitCode, 0, check.stderr)
+    }
+  }
+})
+
+test('JSON stdin accepts one BOM while a JSON file preserves it for JSON.parse', async () => {
+  const stdin = Buffer.from('\ufeff{"a":1}')
+  const cwd = createDirectory({ 'input.json': stdin })
+  const pipe = await runCliInProcess([], { stdin })
+  assert.equal(pipe.exitCode, 0, pipe.stderr)
+  assert.equal(pipe.stdout, 'a: 1\n')
+  const file = await runCliInProcess(['input.json'], { cwd })
+  assert.equal(file.exitCode, 1)
+  assert.match(file.stderr, /Failed to parse JSON/)
+})
+
+test('decoding to the input or a hard link replaces only the completed output', async () => {
+  for (const target of ['input.toon', 'link.json']) {
+    for (const [input, expectedExit] of [['name: Ada\n', 0], ['items[2]: 1\n', 1]]) {
+      const cwd = createDirectory({ 'input.toon': input })
+      if (target === 'link.json') linkSync(join(cwd, 'input.toon'), join(cwd, target))
+      const run = await runCliInProcess(['input.toon', '-o', target], { cwd })
+      assert.equal(run.exitCode, expectedExit, run.stderr)
+      if (expectedExit === 0) assert.deepEqual(JSON.parse(readOutput(cwd, target)), { name: 'Ada' })
+      else assert.equal(readOutput(cwd, target), input)
+      if (target === 'link.json') assert.equal(readOutput(cwd, 'input.toon'), input)
+      assert.deepEqual(readdirSync(cwd).sort(), [...new Set(['input.toon', target])])
+    }
+  }
 })
 
 test('invalid UTF-8 fails for stdin, files and --check in both modes', async () => {

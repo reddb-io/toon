@@ -29,15 +29,18 @@ export class FramingError extends Error {
 }
 /** Encode one complete RPC document as a single stream frame. */
 export function encodeFrame(document) {
-    const header = new TextEncoder().encode(`${document.length}\n`);
-    const frame = new Uint8Array(header.length + document.length + 1);
-    frame.set(header, 0);
-    frame.set(document, header.length);
+    const header = String(document.length);
+    const frame = new Uint8Array(header.length + document.length + 2);
+    for (let i = 0; i < header.length; i++)
+        frame[i] = header.charCodeAt(i);
+    frame[header.length] = LF;
+    frame.set(document, header.length + 1);
     frame[frame.length - 1] = LF;
     return frame;
 }
 export class FrameDecoder {
-    buffer = new Uint8Array(0);
+    buffer;
+    buffered = 0;
     failure;
     maxFrameBytes;
     constructor(options = {}) {
@@ -47,75 +50,85 @@ export class FrameDecoder {
     push(chunk) {
         if (this.failure)
             throw this.failure;
-        this.buffer = concat(this.buffer, chunk);
         const documents = [];
-        for (;;) {
-            const parsed = this.takeFrame();
-            if (!parsed)
-                return documents;
-            documents.push(parsed);
+        if (!chunk.length)
+            return documents;
+        const input = this.buffer ? this.append(chunk) : chunk;
+        let start = 0;
+        while (start < input.length) {
+            const end = input.indexOf(LF, start);
+            if (end < 0) {
+                if (input.length - start > MAX_LENGTH_DIGITS) {
+                    throw this.fail('frame length header is not terminated');
+                }
+                break;
+            }
+            const frameEnd = end + 1 + this.readLength(input, start, end);
+            if (frameEnd >= input.length)
+                break;
+            if (input[frameEnd] !== LF)
+                throw this.fail('frame payload is not terminated');
+            documents.push(new Uint8Array(input.subarray(end + 1, frameEnd)));
+            start = frameEnd + 1;
         }
+        this.buffered = input.length - start;
+        if (!this.buffered)
+            this.buffer = undefined;
+        else if (start || !this.buffer)
+            this.buffer = new Uint8Array(input.subarray(start));
+        return documents;
     }
     /** True when a partially received frame is still buffered. */
     get hasPartialFrame() {
-        return this.buffer.length > 0;
+        return this.buffered > 0;
     }
     /** Assert the stream ended cleanly on a frame boundary. */
     finish() {
         if (this.failure)
             throw this.failure;
-        if (this.buffer.length > 0) {
+        if (this.hasPartialFrame) {
             throw this.fail('stream ended inside a frame');
         }
     }
-    takeFrame() {
-        const headerEnd = this.buffer.indexOf(LF);
-        if (headerEnd === -1) {
-            if (this.buffer.length > MAX_LENGTH_DIGITS) {
-                throw this.fail('frame length header is not terminated');
-            }
-            return undefined;
+    append(chunk) {
+        const required = this.buffered + chunk.length;
+        let buffer = this.buffer;
+        if (required > buffer.length) {
+            const capacity = Math.min(buffer.length * 2, this.maxFrameBytes + MAX_LENGTH_DIGITS + 2);
+            const grown = new Uint8Array(Math.max(required, capacity));
+            grown.set(buffer.subarray(0, this.buffered));
+            this.buffer = buffer = grown;
         }
-        if (headerEnd === 0)
+        buffer.set(chunk, this.buffered);
+        return buffer.subarray(0, required);
+    }
+    readLength(input, start, end) {
+        if (end === start)
             throw this.fail('frame length is empty');
-        if (headerEnd > MAX_LENGTH_DIGITS) {
+        if (end - start > MAX_LENGTH_DIGITS) {
             throw this.fail('frame length header is too long');
         }
         let length = 0;
-        for (let i = 0; i < headerEnd; i += 1) {
-            const byte = this.buffer[i];
+        for (let i = start; i < end; i += 1) {
+            const byte = input[i];
             if (byte < DIGIT_0 || byte > DIGIT_9) {
                 throw this.fail('frame length is not a decimal integer');
             }
             length = length * 10 + (byte - DIGIT_0);
         }
-        if (headerEnd > 1 && this.buffer[0] === DIGIT_0) {
+        if (end - start > 1 && input[start] === DIGIT_0) {
             throw this.fail('frame length has a leading zero');
         }
         if (length > this.maxFrameBytes) {
             throw this.fail('frame payload exceeds the size limit');
         }
-        const frameEnd = headerEnd + 1 + length;
-        if (this.buffer.length <= frameEnd)
-            return undefined;
-        if (this.buffer[frameEnd] !== LF) {
-            throw this.fail('frame payload is not terminated');
-        }
-        const document = this.buffer.slice(headerEnd + 1, frameEnd);
-        this.buffer = this.buffer.slice(frameEnd + 1);
-        return document;
+        return length;
     }
     fail(detail) {
+        this.buffer = undefined;
+        this.buffered = 0;
         this.failure = new FramingError(`Invalid TOON-RPC stream frame: ${detail}`);
         return this.failure;
     }
-}
-function concat(left, right) {
-    if (left.length === 0)
-        return right instanceof Uint8Array ? new Uint8Array(right) : right;
-    const merged = new Uint8Array(left.length + right.length);
-    merged.set(left, 0);
-    merged.set(right, left.length);
-    return merged;
 }
 //# sourceMappingURL=framing.js.map

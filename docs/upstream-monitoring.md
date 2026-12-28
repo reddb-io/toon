@@ -19,11 +19,17 @@ movement, HEAD movement, and conformance-evidence movement. Watched frontiers
 report issue updates, closure, merge, ordinary PR-head updates, force-pushes,
 draft changes, and conflict changes together with the recorded local action.
 
-The live collector performs a fixed set of GitHub REST reads. It resolves one
+The RedDB publication section compares the two vendor pins in the latest
+stable GitHub release with the audited revisions. It also checks the release
+version against npm's `@reddb-io/toon` and the stable versions of
+`reddb-io-toon` and `reddb-io-tq` on crates.io. This catches an unshipped
+spec update even when the workspace still has the previous version number.
+
+The live collector performs a fixed set of GitHub and registry reads. It resolves one
 latest release and one branch HEAD per repository, reads only the listed
 issues and pull requests, and compares ancestry only when a watched PR head
-changed. It does not fetch repository content, update a submodule, change the
-checkpoint, or import syntax.
+changed. It reads GitHub's vendor directory metadata without changing local
+submodules, the audit checkpoint or the parser.
 
 For a deterministic offline observation, supply a captured snapshot and date:
 
@@ -32,8 +38,12 @@ pnpm check:upstream -- --snapshot path/to/snapshot.json --date 2026-08-07
 ```
 
 CI runs `pnpm test:upstream` against in-memory fixtures, so parser and decision
-coverage never depends on live API availability. A separate manually triggered workflow
-runs the bounded live check and writes its report to the workflow summary.
+coverage never depends on live API availability. The read-only Upstream drift
+workflow runs on demand or weekly when the repository variable
+`ENABLE_WEEKLY_UPSTREAM_CHECK` is `true`. It writes the report to the workflow
+summary. The separate Upstream release watch workflow remains manual. Only
+new specification or reference tags and changes to upstream npm tags can
+open or update its issue. Branch commits alone no longer reopen the issue.
 
 After reviewing a report and rerunning the evidence named in it, a maintainer
 may deliberately update `.github/upstream-watch.json`. Updating that file is

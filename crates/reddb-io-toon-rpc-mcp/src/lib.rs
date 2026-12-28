@@ -349,11 +349,11 @@ impl<S: McpService> McpServer<S> {
             "tools/call" if service.tools_enabled() => {
                 let name = required_str(params, "name")?;
                 let arguments = match params.get("arguments") {
-                    None => JsonObject::new(),
-                    Some(Value::Object(arguments)) => arguments.clone(),
+                    None => &JsonObject::new(),
+                    Some(Value::Object(arguments)) => arguments,
                     Some(_) => return Err(McpError::invalid_params("arguments must be an object")),
                 };
-                to_value(service.call_tool(name, &arguments)?)?
+                to_value(service.call_tool(name, arguments)?)?
             }
             "resources/list" if service.resources_enabled() => {
                 json!({ "resources": service.list_resources() })
@@ -367,9 +367,9 @@ impl<S: McpService> McpServer<S> {
             "prompts/get" if service.prompts_enabled() => {
                 let name = required_str(params, "name")?;
                 let arguments = match params.get("arguments") {
-                    None => JsonObject::new(),
+                    None => &JsonObject::new(),
                     Some(Value::Object(arguments)) if arguments.values().all(Value::is_string) => {
-                        arguments.clone()
+                        arguments
                     }
                     Some(_) => {
                         return Err(McpError::invalid_params(
@@ -377,7 +377,7 @@ impl<S: McpService> McpServer<S> {
                         ))
                     }
                 };
-                to_value(service.get_prompt(name, &arguments)?)?
+                to_value(service.get_prompt(name, arguments)?)?
             }
             _ => return Err(McpError::new(METHOD_NOT_FOUND, "Method not found")),
         };

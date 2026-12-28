@@ -35,9 +35,7 @@ impl Dispatcher {
     where
         F: Fn(Params, Id) -> Result<Value, RpcError> + Send + Sync + 'static,
     {
-        let mut methods = (*self.methods).clone();
-        methods.insert(method.into(), Arc::new(handler));
-        self.methods = Arc::new(methods);
+        Arc::make_mut(&mut self.methods).insert(method.into(), Arc::new(handler));
     }
 
     pub fn dispatch(&self, raw: &[u8]) -> Result<Vec<u8>, RpcError> {
@@ -50,21 +48,16 @@ impl Dispatcher {
             }
             Err(error) => return Err(error),
         };
-        let (responses, is_batch) = self.handle_message(msg);
+        let (mut responses, is_batch) = self.handle_message(msg);
 
         if responses.is_empty() {
             return Ok(vec![]);
         }
-        let responses = responses
-            .into_iter()
-            .map(|response| ensure_toon_response_encodable(response, is_batch))
-            .collect();
-
-        if is_batch {
-            crate::to_wire(&Message::BatchResponse(responses))
-        } else {
-            crate::to_wire(&Message::SingleResponse(responses[0].clone()))
+        if !is_batch {
+            return encode_single_response(responses.pop().unwrap());
         }
+        let responses = responses.into_iter().map(preflight_batch_entry).collect();
+        crate::to_wire(&Message::BatchResponse(responses))
     }
 
     /// Dispatch an already-parsed `Message`, returning the list of typed
@@ -197,15 +190,26 @@ fn handler_response_error_is_valid(error: &Error) -> bool {
         })
 }
 
-fn ensure_toon_response_encodable(response: Response, in_batch: bool) -> Response {
-    if crate::serialization::validate_response_depth(&response, in_batch).is_err() {
+fn encode_single_response(response: Response) -> Result<Vec<u8>, RpcError> {
+    if crate::serialization::validate_response_depth(&response, false).is_err() {
+        return crate::to_wire(&Message::SingleResponse(replace_with_internal_error(
+            response,
+        )));
+    }
+    let id = response.id.clone();
+    crate::to_wire(&Message::SingleResponse(response)).or_else(|_| {
+        crate::to_wire(&Message::SingleResponse(Response::error(
+            Error::new(ErrorCode::InternalError),
+            id,
+        )))
+    })
+}
+
+fn preflight_batch_entry(response: Response) -> Response {
+    if crate::serialization::validate_response_depth(&response, true).is_err() {
         return replace_with_internal_error(response);
     }
-    let message = if in_batch {
-        Message::BatchResponse(vec![response.clone()])
-    } else {
-        Message::SingleResponse(response.clone())
-    };
+    let message = Message::BatchResponse(vec![response.clone()]);
     if crate::to_wire(&message).is_ok() {
         response
     } else {

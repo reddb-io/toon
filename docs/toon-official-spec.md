@@ -47,7 +47,7 @@ The opt-in wire extensions are defined in
 
 ## Official frontier status
 
-Status was **audited on 2026-12-16** against
+Status was **audited on 2026-12-28** against
 [the machine-readable checkpoint](../.github/upstream-watch.json). “Official”
 means released specification text, not merely an open issue, a branch commit,
 or a local implementation.
@@ -56,6 +56,9 @@ or a local implementation.
 | --- | --- | --- |
 | **Released** | TOON v4.4.0 spec at `d09c3d3` and reference package at `92d7fc6` | Canonical baseline and conformance evidence pin. |
 | **Merged** after the pin | [Positive indentation validation](https://github.com/toon-format/toon/pull/372) at `e172b0e` | RedDB already checks indentation. See the [options audit](options-parity-v4.4.0.md). |
+| Open | [Map key normalization](https://github.com/toon-format/toon/pull/378) | Reject unpaired surrogates after converting each key to a string. |
+| Open | [Output aliases the input](https://github.com/toon-format/toon/pull/380) | Both RedDB CLIs stage output beside its target and rename after successful conversion. Tests cover identical paths and hard links. |
+| Open | [Benchmark field order](https://github.com/toon-format/toon/pull/381) | Our employee dataset uses its first record for the answer. Tests check that answer against the TOON header and every JSON and TOON row. |
 | Closed without merge | [spec PR #47](https://github.com/toon-format/spec/pull/47), previously a conflicting draft, and [closed issue #48](https://github.com/toon-format/spec/issues/48) | Mixed array columns remain a local extension. |
 | Released fixes | [Root BOM quoting](https://github.com/toon-format/toon/pull/343) and [sparse array holes](https://github.com/toon-format/toon/pull/335) | Keep the normalization tests. |
 | Experimental implementation | [toon PR #294](https://github.com/toon-format/toon/pull/294) closed without merging | TypeScript reviver stays a local opt-in. |
@@ -67,6 +70,11 @@ and conflict movement are documented in
 [`upstream-monitoring.md`](upstream-monitoring.md). The current mixed-columnar
 assessment, including the distinct role of the completed v4 roadmap, is in
 [`upstream-feedback.md`](upstream-feedback.md).
+
+Both `toon` CLIs run all 564 official fixtures with `--profile canonical` in
+`pnpm test:upstream-cli`. The JavaScript CLI follows §12 for consecutive
+leading U+FEFF characters. Only the first is a byte-order mark. The upstream
+4.4.0 CLI also removes the second, which can change the first key.
 
 ## Migration
 

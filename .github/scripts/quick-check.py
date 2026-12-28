@@ -28,7 +28,17 @@ for path in sorted((root / ".github/workflows").glob("*.y*ml")):
     if path.name == "quick-checks.yml":
         continue
     if "schedule" in events:
-        raise SystemExit(f"{path}: schedules are opt-in; use workflow_dispatch")
+        jobs = workflow["jobs"]
+        if not (
+            path.name == "upstream-drift.yml"
+            and events["schedule"] == [{"cron": "23 10 * * 1"}]
+            and list(jobs) == ["verify"]
+            and jobs["verify"].get("if") == "github.event_name == 'workflow_dispatch' || vars.ENABLE_WEEKLY_UPSTREAM_CHECK == 'true'"
+            and workflow.get("permissions") == {"contents": "read"}
+            and "permissions" not in jobs["verify"]
+            and jobs["verify"].get("timeout-minutes") == 5
+        ):
+            raise SystemExit(f"{path}: only the opt-in weekly read-only upstream check can be scheduled")
     if path.name in metadata:
         continue
     if any(event in events for event in ["pull_request", "pull_request_target", "merge_group"]):
