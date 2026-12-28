@@ -57,6 +57,38 @@ test('TCP: framed calls, an oversized frame closes, close drains', async () => {
   await client.close();
 });
 
+test('TCP: flush replies before a stalled handler and drain its large reply on close', { timeout: 10000 }, async () => {
+  const server = new Server();
+  let entered, release;
+  const started = new Promise((resolve) => { entered = resolve; });
+  const blocked = new Promise((resolve) => { release = resolve; });
+  const large = 'x'.repeat(256 * 1024);
+  server.register('echo', async ([id]) => {
+    if (id === 0) return 'first';
+    entered();
+    await blocked;
+    return large;
+  });
+  const handle = await serveTcp(server);
+  const client = new Client(new TcpTransport({ host: '127.0.0.1', port: handle.address.port }));
+  let closing;
+  try {
+    const first = client.call('echo', [0]);
+    const last = client.call('echo', [1]);
+    await started;
+    assert.equal(await first, 'first');
+    closing = handle.close();
+    release();
+    assert.equal(await last, large);
+    await closing;
+    assert.equal(client.pendingCallCount, 0);
+  } finally {
+    release();
+    await client.close();
+    await (closing ?? handle.close());
+  }
+});
+
 test('stdio: framed calls over a pair of pipes', async () => {
   const toServer = new PassThrough();
   const toClient = new PassThrough();

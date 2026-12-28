@@ -98,14 +98,22 @@ export function parseToonlKey(value, line) {
 // §7.1 permits literal controls except LF, which separates physical lines.
 const QUOTED_STRING_SPECIAL = /["\\\n]/g
 
-export function parseQuotedString(value, line) {
+export function parseQuotedString(value, line): string {
   if (value.charCodeAt(0) !== 0x22) {
     throw invalidQuotedString(line)
   }
 
-  // Jumps between special characters with a regex scan and copies the plain
-  // runs in between with slice — appending one character at a time thrashes
-  // the GC on large strings (e.g. HTML payloads).
+  if (value.endsWith('"') && value.length > 1) {
+    if (!value.includes('\\') && value.indexOf('"', 1) === value.length - 1 && !value.includes('\n')) {
+      return value.slice(1, -1)
+    }
+    if (value.length >= 64 && !/\\[bfu/]|[\u0000-\u001f]/.test(value)) {
+      try {
+        return JSON.parse(value)
+      } catch {}
+    }
+  }
+
   let output = ''
   let index = 1
   while (index < value.length) {
@@ -167,14 +175,15 @@ export function parseQuotedString(value, line) {
   throw unterminatedString(line)
 }
 
-/** Return the first position after a quoted span, or -1 for an open span. */
+const QUOTE_OR_LF = /["\n]/g
+
 function skipQuotedRun(value, index) {
-  while (index < value.length) {
-    QUOTED_STRING_SPECIAL.lastIndex = index
-    const match = QUOTED_STRING_SPECIAL.exec(value)
-    if (!match || match[0] === '\n') return -1
-    if (match[0] === '"') return match.index + 1
-    index = match.index + 2
+  QUOTE_OR_LF.lastIndex = index
+  while (QUOTE_OR_LF.test(value)) {
+    const end = QUOTE_OR_LF.lastIndex
+    let start = end - 1
+    while (start > index && value.charCodeAt(start - 1) === 0x5c) start--
+    if ((end - 1 - start) % 2 === 0) return value[end - 1] === '"' ? end : -1
   }
   return -1
 }
@@ -329,13 +338,12 @@ export function canonicalString(value, delimiter) {
 export function needsQuotes(value, delimiter) {
   return (
     value === '' ||
-    /^[ \t]|[ \t]$/.test(value) ||
+    value[0] === ' ' || value[value.length - 1] === ' ' ||
     value === 'true' ||
     value === 'false' ||
     value === 'null' ||
     isNumericLike(value) ||
-    /[:"\\[\]{}]/.test(value) ||
-    /[\u0000-\u001f]/.test(value) ||
+    /[:"\\[\]{}\u0000-\u001f]/.test(value) ||
     value.includes(delimiter) ||
     value.startsWith('-') ||
     value.startsWith('#')
@@ -344,7 +352,16 @@ export function needsQuotes(value, delimiter) {
 
 const QUOTE_ESCAPED = /["\\\u0000-\u001f]/g
 
+const isWellFormed = (String.prototype as { isWellFormed?: () => boolean }).isWellFormed
+
+export function hasLoneSurrogate(value: string): boolean {
+  return isWellFormed ? !isWellFormed.call(value) : /[\uD800-\uDFFF]/u.test(value)
+}
+
 export function quoteString(value) {
+  if (value.length >= 64 && !value.includes('\b') && !value.includes('\f') && !hasLoneSurrogate(value)) {
+    return JSON.stringify(value)
+  }
   return `"${escapeString(value)}"`
 }
 

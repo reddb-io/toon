@@ -55,6 +55,7 @@ export declare function canonicalKey(value: any): any;
 export declare function canonicalString(value: any, delimiter: any): any;
 /** The §7.2 quoting checklist. */
 export declare function needsQuotes(value: any, delimiter: any): any;
+export declare function hasLoneSurrogate(value: string): boolean;
 export declare function quoteString(value: any): string;
 /** Escapes a string for use inside a quoted TOON token. */
 export declare function escapeString(value: any): string;

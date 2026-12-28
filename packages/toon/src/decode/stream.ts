@@ -102,7 +102,9 @@ class LineClassifier {
     }
     if (raw.endsWith('\r')) raw = raw.slice(0, -1)
     // Trailing spaces are not part of the line's content (§12).
-    raw = raw.replace(/ +$/, '')
+    let end = raw.length
+    while (end > 0 && raw.charCodeAt(end - 1) === 0x20) end--
+    if (end !== raw.length) raw = raw.slice(0, end)
     if (isCommentLine(raw)) return undefined
     let i = 0
     let tabs = 0
@@ -399,14 +401,16 @@ class Reader {
   private ended = false
   private previous: Line | undefined
   /** Depth of open header spans — blank lines inside one are strict errors (§12). */
-  spanActive = 0;
+  spanActive = 0
+
+  constructor(private readonly input?: Iterator<Line>) {}
 
   * peek(offset = 0): Generator<typeof NEED_LINE, Line | undefined, Line | undefined> {
     if (offset >= MAX_CLASSIFIED_LOOKAHEAD) {
       throw new Error(`decoder lookahead exceeds ${MAX_CLASSIFIED_LOOKAHEAD} classified lines`)
     }
     while (!this.ended && this.lines.length <= offset) {
-      const line = yield NEED_LINE
+      const line = this.input ? this.input.next().value : yield NEED_LINE
       if (line === undefined) this.ended = true
       else this.lines.push(line)
     }
@@ -422,10 +426,9 @@ class Reader {
     return first.depth
   }
 
-  * take(ctx: Ctx): Generator<typeof NEED_LINE, Line, Line | undefined> {
-    const line = yield* this.peek()
+  take(ctx: Ctx): Line {
+    const line = this.lines.shift()
     if (line === undefined) throw new Error('decoder attempted to read past end of input')
-    this.lines.shift()
     if (ctx.strict && this.spanActive > 0 && line.blankBefore) {
       throw toonError(line.blankLine, 'blank line inside a header span')
     }
@@ -486,8 +489,8 @@ function assertHeaderLimits(header: Header, line: number, ctx: Ctx): void {
   }
 }
 
-function* parseEvents(ctx: Ctx): ParserGenerator {
-  const reader = new Reader()
+function* parseEvents(ctx: Ctx, input?: Iterator<Line>): ParserGenerator {
+  const reader = new Reader(input)
 
   const first = yield* reader.peek()
   if (first === undefined) {
@@ -500,11 +503,11 @@ function* parseEvents(ctx: Ctx): ParserGenerator {
   }
   // Fill the sole lookahead slot before root events so lexical/indentation
   // failures on the next content line retain their fail-before-event ordering.
-  yield* reader.peek(1)
+  const second = yield* reader.peek(1)
 
   // Root form discovery (§5).
   if (first.content === '[]') {
-    yield* reader.take(ctx)
+    reader.take(ctx)
     yield { type: 'startArray', length: 0, line: first.number }
     yield { type: 'endArray', line: first.number }
     yield* expectEndOfDocument(reader)
@@ -518,7 +521,7 @@ function* parseEvents(ctx: Ctx): ParserGenerator {
   }
 
   if (header !== null && header.key === undefined) {
-    yield* reader.take(ctx)
+    reader.take(ctx)
     if (header.keyed) {
       yield* emitKeyedObject(reader, first, header, ctx)
     } else {
@@ -531,9 +534,9 @@ function* parseEvents(ctx: Ctx): ParserGenerator {
   if (
     header === null &&
     !isKeyValueContent(first.content, first.number) &&
-    (yield* reader.peek(1)) === undefined
+    second === undefined
   ) {
-    yield* reader.take(ctx)
+    reader.take(ctx)
     yield {
       type: 'primitive',
       value: parseScalar(trimSpaces(first.content), first.number),
@@ -556,69 +559,66 @@ function* expectEndOfDocument(reader: Reader): ParserGenerator {
 
 // #region Objects (§8)
 
-function* emitObject(reader: Reader, minimum: number, startLine: number, ctx: Ctx): ParserGenerator {
-  const depth = minimum === 0 ? 0 : yield* reader.contentDepth(minimum, ctx)
+function* emitObject(
+  reader: Reader,
+  minimum: number,
+  startLine: number,
+  ctx: Ctx,
+  listHead?: Line,
+): ParserGenerator {
+  const depth = minimum === 0 || listHead ? minimum : yield* reader.contentDepth(minimum, ctx)
   yield { type: 'startObject', line: startLine }
   const seen = new Set<string>()
+  let carried = listHead
   while (true) {
-    const line = yield* reader.peek()
-    if (line === undefined || line.depth < minimum) break
+    const line = carried ?? (yield* reader.peek())
+    if (line === undefined || line.depth < minimum || (listHead && line.depth !== depth)) break
     assertDepth(line, depth)
-    yield* reader.take(ctx)
-    yield* emitEntry(reader, line, line.content, depth, ctx, seen)
+    if (carried) carried = undefined
+    else reader.take(ctx)
+    const content = line.content
+    const header = parseHeader(content, line.number, ctx.extensions)
+    if (header !== null) {
+      assertHeaderDepth(header.fields, line.number, ctx)
+      assertHeaderLimits(header, line.number, ctx)
+      if (header.key === undefined) {
+        throw toonError(line.number, 'keyless header is only valid at the root or as a list item')
+      }
+      recordKey(seen, header.key, line.number, ctx)
+      yield { type: 'key', key: header.key, line: line.number }
+      if (header.keyed) {
+        yield* emitKeyedObject(reader, line, header, ctx)
+      } else {
+        yield* emitArray(reader, line, header, ctx)
+      }
+      continue
+    }
+
+    const colon = findUnquoted(content, ':')
+    if (colon === -1) throw toonError(line.number, 'missing colon after key')
+    const key = decodeKey(trimSpaces(content.slice(0, colon)), line.number)
+    const rest = trimSpaces(content.slice(colon + 1))
+    recordKey(seen, key, line.number, ctx)
+    yield { type: 'key', key, line: line.number }
+
+    if (rest === '') {
+      const child = yield* reader.peek()
+      if (child !== undefined && child.depth > depth) {
+        yield* emitObject(reader, depth + 1, child.number, ctx)
+      } else {
+        yield { type: 'startObject', line: line.number }
+        yield { type: 'endObject', line: line.number }
+      }
+      continue
+    }
+    if (rest === '[]') {
+      yield { type: 'startArray', length: 0, line: line.number }
+      yield { type: 'endArray', line: line.number }
+      continue
+    }
+    yield { type: 'primitive', value: parseScalar(rest, line.number), line: line.number }
   }
   yield { type: 'endObject', line: reader.lastNumber(startLine) }
-}
-
-/** One object entry whose content sits at `depth` (possibly carried on a hyphen line, §10). */
-function* emitEntry(
-  reader: Reader,
-  line: Line,
-  content: string,
-  depth: number,
-  ctx: Ctx,
-  seen: Set<string>,
-): ParserGenerator {
-  const header = parseHeader(content, line.number, ctx.extensions)
-  if (header !== null) {
-    assertHeaderDepth(header.fields, line.number, ctx)
-    assertHeaderLimits(header, line.number, ctx)
-    if (header.key === undefined) {
-      throw toonError(line.number, 'keyless header is only valid at the root or as a list item')
-    }
-    recordKey(seen, header.key, line.number, ctx)
-    yield { type: 'key', key: header.key, line: line.number }
-    if (header.keyed) {
-      yield* emitKeyedObject(reader, { ...line, depth }, header, ctx)
-    } else {
-      yield* emitArray(reader, { ...line, depth }, header, ctx)
-    }
-    return
-  }
-
-  const colon = findUnquoted(content, ':')
-  if (colon === -1) throw toonError(line.number, 'missing colon after key')
-  const key = decodeKey(trimSpaces(content.slice(0, colon)), line.number)
-  const rest = trimSpaces(content.slice(colon + 1))
-  recordKey(seen, key, line.number, ctx)
-  yield { type: 'key', key, line: line.number }
-
-  if (rest === '') {
-    const child = yield* reader.peek()
-    if (child !== undefined && child.depth > depth) {
-      yield* emitObject(reader, depth + 1, child.number, ctx)
-    } else {
-      yield { type: 'startObject', line: line.number }
-      yield { type: 'endObject', line: line.number }
-    }
-    return
-  }
-  if (rest === '[]') {
-    yield { type: 'startArray', length: 0, line: line.number }
-    yield { type: 'endArray', line: line.number }
-    return
-  }
-  yield { type: 'primitive', value: parseScalar(rest, line.number), line: line.number }
 }
 
 /** §14.3: duplicate sibling keys are a strict-mode error; non-strict is LWW. */
@@ -651,7 +651,7 @@ function* emitArray(reader: Reader, header: Line, info: Header, ctx: Ctx): Parse
         const line = yield* reader.peek()
         if (line === undefined || line.depth <= header.depth) break
         if (line.depth < rowDepth) throw toonError(line.number, 'invalid indentation', { column: line.column })
-        lines.push(yield* reader.take(ctx))
+        lines.push(reader.take(ctx))
       }
       yield* emitExtensionRows(
         info.fields,
@@ -687,7 +687,7 @@ function* emitArray(reader: Reader, header: Line, info: Header, ctx: Ctx): Parse
     if (line === undefined || line.depth <= header.depth) break
     assertDepth(line, itemDepth)
     if (!line.content.startsWith('- ') && line.content !== '-') break
-    yield* reader.take(ctx)
+    reader.take(ctx)
     if (items === 0) reader.spanActive++
     items++
     yield* emitListItem(reader, line, ctx)
@@ -746,17 +746,9 @@ function* emitListItem(reader: Reader, line: Line, ctx: Ctx): ParserGenerator {
 
   if (header !== null || isKeyValueContent(trimmed, line.number)) {
     // Object as list item: the first field stands at depth d+1 (§10).
-    yield { type: 'startObject', line: line.number }
-    const seen = new Set<string>()
-    yield* emitEntry(reader, line, trimmed, line.depth + 1, ctx, seen)
-    while (true) {
-      const next = yield* reader.peek()
-      if (next === undefined || next.depth !== line.depth + 1) break
-      // At field depth a leading hyphen belongs to the key (§5.2).
-      yield* reader.take(ctx)
-      yield* emitEntry(reader, next, next.content, line.depth + 1, ctx, seen)
-    }
-    yield { type: 'endObject', line: reader.lastNumber(line.number) }
+    yield* emitObject(reader, line.depth + 1, line.number, ctx, {
+      ...line, content: trimmed, depth: line.depth + 1,
+    })
     return
   }
 
@@ -777,7 +769,7 @@ function* emitTabularRows(reader: Reader, header: Line, info: Header, ctx: Ctx):
     if (line === undefined || line.depth <= header.depth) break
     assertDepth(line, rowDepth)
     if (!isTabularRow(line.content, info.delimiter)) break
-    yield* reader.take(ctx)
+    reader.take(ctx)
     if (rows === 0) reader.spanActive++
     rows++
     const cells = splitCells(line.content, info.delimiter)
@@ -829,7 +821,7 @@ function* emitKeyedObject(reader: Reader, header: Line, info: Header, ctx: Ctx):
     assertDepth(line, entryDepth)
     const colon = findUnquoted(line.content, ':')
     if (colon === -1) throw toonError(line.number, 'expected a keyed entry row')
-    yield* reader.take(ctx)
+    reader.take(ctx)
     if (rows === 0) reader.spanActive++
     rows++
     const key = decodeKey(trimSpaces(line.content.slice(0, colon)), line.number)
@@ -887,22 +879,11 @@ export function* decodeStreamSync(
   const context = decodeContext(options)
   const classifier = new LineClassifier(context)
   const lines = classifyLines(source, classifier)
-  const parser = parseEvents(context)
-  let step = parser.next()
   try {
-    while (!step.done) {
-      if (step.value === NEED_LINE) {
-        const next = lines.next()
-        step = parser.next(next.done ? undefined : next.value)
-      } else {
-        yield step.value as ToonEvent
-        step = parser.next()
-      }
-    }
+    yield* parseEvents(context, lines) as Generator<ToonEvent>
   } catch (error) {
     throw withSource(error, classifier)
   } finally {
-    parser.return()
     lines.return(undefined)
   }
 }
