@@ -10,7 +10,7 @@
 //! Transports: `http`, `ws`, `tcp`, `sse`, `stdio`. The TypeScript peer is
 //! `packages/toon-rpc/test/interop/peer.mjs`.
 
-use reddb_io_toon_rpc::{Client, ClientError, ClientOptions, ErrorCode, Params};
+use reddb_io_toon_rpc::{Client, ClientError, ClientOptions, ErrorCode, Params, RpcError};
 use reddb_io_toon_rpc_examples::calculator_api::{CalculatorClient, Stats, Vec2};
 use reddb_io_toon_rpc_examples::calculator_dispatcher;
 use serde_json::json;
@@ -33,7 +33,13 @@ async fn main() {
 }
 
 async fn serve(transport: &str) -> Result<(), Failure> {
-    let dispatcher = calculator_dispatcher();
+    let mut dispatcher = calculator_dispatcher();
+    dispatcher.register("tools/call", |params, _| match params {
+        Params::ByName(mut args) if args.get("name") == Some(&json!("lookup")) => args
+            .remove("arguments")
+            .ok_or_else(|| RpcError::InvalidParams("missing arguments".into())),
+        _ => Err(RpcError::InvalidParams("expected lookup arguments".into())),
+    });
     let local = "127.0.0.1:0";
     match transport {
         "tcp" => {
@@ -133,6 +139,25 @@ async fn sequence(client: &Client) -> Result<(), Failure> {
         let sum = call.await??.as_f64();
         expect("concurrent add", sum, Some(n as f64 + 100.0))?;
     }
+    let tools = (0..32)
+        .map(|key| {
+            let text = "récit\n🦀, \"quoted\"".repeat(if key == 0 { 2048 } else { 4 });
+            let record = json!({"key": key, "text": text});
+            let params = Params::ByName(
+                [
+                    ("name".into(), json!("lookup")),
+                    ("arguments".into(), record.clone()),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            (record, tokio::spawn(client.call("tools/call", params)))
+        })
+        .collect::<Vec<_>>();
+    for (record, reply) in tools {
+        expect("concurrent tool result", reply.await??, record)?;
+    }
+    expect("pending calls", client.pending_call_count(), 0)?;
     Ok(())
 }
 

@@ -29,6 +29,10 @@ import { CalculatorClient, registerCalculator } from '../generated/calculator.ts
 
 function calculator() {
   const server = new Server();
+  server.register('tools/call', ({ name, arguments: record }) => {
+    assert.equal(name, 'lookup');
+    return record;
+  });
   registerCalculator(server, {
     add: (a, b) => a + b,
     divide(a, b) {
@@ -132,6 +136,15 @@ async function sequence(client) {
   await client.notify('add', [1, 2]);
   const sums = await Promise.all([...Array(8).keys()].map((n) => client.call('add', [n, 100])));
   assert.deepEqual(sums, [...Array(8).keys()].map((n) => n + 100), 'concurrent add');
+  const records = Array.from({ length: 32 }, (_, key) => ({
+    key,
+    text: 'récit\n🦀, "quoted"'.repeat(key === 0 ? 2048 : 4),
+  }));
+  const replies = await Promise.all(
+    records.map((record) => client.call('tools/call', { name: 'lookup', arguments: record }))
+  );
+  assert.deepEqual(replies, records, 'concurrent tool results');
+  assert.equal(client.pendingCallCount, 0);
 }
 
 const [mode, transport, url] = process.argv.slice(2);
