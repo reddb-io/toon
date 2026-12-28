@@ -197,6 +197,45 @@ test('ToonlReader resumes from a serialized cursor', async () => {
   assert.deepEqual(resumed, (await collect(stream)).slice(1))
 })
 
+test('ToonlReader counts the UTF-8 BOM in byte offsets even across chunk boundaries', async () => {
+  const bytes = Buffer.from('\uFEFF[]{id}:\n1\n2\n')
+  const chunks = Array.from(bytes.keys(), i => bytes.subarray(i, i + 1))
+  for (const source of [bytes, chunks, bytes.toString()]) {
+    const reader = new ToonlReader(source)
+    const iter = reader[Symbol.asyncIterator]()
+    assert.deepEqual((await iter.next()).value, { id: 1 })
+    assert.equal(reader.cursor.byteOffset, 13)
+    assert.equal(reader.cursor.activeHeaderLine, '[]{id}:\n')
+    assert.deepEqual(reader.cursor.anchor, { byteOffset: 11, bytes: '1\n' })
+    const resumed = new ToonlReader(bytes, { cursor: reader.cursor })[Symbol.asyncIterator]()
+    assert.deepEqual((await resumed.next()).value, { id: 2 })
+    assert.equal((await resumed.next()).done, true)
+  }
+})
+
+test('ToonlReader can resume a header ending in a bare CR at EOF', async () => {
+  const header = '[]{x}:\r'
+  const reader = new ToonlReader(header)
+  assert.equal((await reader[Symbol.asyncIterator]().next()).done, true)
+  assert.equal(reader.cursor.activeHeaderLine, header)
+  const resumed = new ToonlReader(header + '\n1\n', { cursor: reader.cursor })[Symbol.asyncIterator]()
+  assert.deepEqual((await resumed.next()).value, { x: 1 })
+})
+
+test('ToonlReader restores mixed lanes and the latest tagged schema from legacy cursors', async () => {
+  const input = '\uFEFF[]<b>{z}:\r\n[]{x}:\n[]<a>{old}:\na:0\n[]<a>{y}:\n1\na:2\nb:3\n4\n[=2]\n'
+  const reader = new ToonlReader(input)
+  const iter = reader[Symbol.asyncIterator]()
+  assert.deepEqual((await iter.next()).value, { old: 0 })
+  assert.deepEqual((await iter.next()).value, { x: 1 })
+  const { byteOffset, activeHeaderLine, rowsSinceHeader } = reader.cursor
+  for (const cursor of [JSON.parse(JSON.stringify(reader.cursor)), { byteOffset, activeHeaderLine, rowsSinceHeader }]) {
+    const resumed = []
+    for await (const row of new ToonlReader(Buffer.from(input), { cursor })) resumed.push(row)
+    assert.deepEqual(resumed, [{ y: 2 }, { z: 3 }, { x: 4 }])
+  }
+})
+
 test('ToonlReader resumes across continuation headers', async () => {
   const stream = '[]{id,name}:\n1,Ada\n2,Linus\n[~]{id,name}:\n3,Grace\n[=3]\n'
   const reader = new ToonlReader(stream)

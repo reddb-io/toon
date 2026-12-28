@@ -382,6 +382,63 @@ fn toonl_reader_resumes_from_a_serialized_cursor() {
 }
 
 #[test]
+fn toonl_reader_counts_bom_and_resumes_a_header_ending_in_cr() {
+    let input = b"\xef\xbb\xbf[]{id}:\n1\n2\n";
+    let mut reader = ToonlReader::new(lines(input));
+    assert_eq!(
+        reader.next().unwrap().unwrap().to_json_value(),
+        json!({"id": 1})
+    );
+    let cursor = reader.cursor().unwrap();
+    assert_eq!(cursor.byte_offset, 13);
+    assert_eq!(cursor.active_header_line, "[]{id}:\n");
+    let mut resumed = ToonlReader::resume_from_bytes(input, cursor).unwrap();
+    assert_eq!(
+        resumed.next().unwrap().unwrap().to_json_value(),
+        json!({"id": 2})
+    );
+
+    let mut reader = ToonlReader::new(lines(b"[]{x}:\r"));
+    assert!(reader.next().is_none());
+    let cursor = reader.cursor().unwrap();
+    assert_eq!(cursor.active_header_line, "[]{x}:\r");
+    let mut resumed = ToonlReader::resume_from_bytes(b"[]{x}:\r\n1\n", cursor).unwrap();
+    assert_eq!(
+        resumed.next().unwrap().unwrap().to_json_value(),
+        json!({"x": 1})
+    );
+}
+
+#[test]
+fn toonl_reader_restores_mixed_lanes_from_serialized_and_legacy_cursors() {
+    let input =
+        b"\xef\xbb\xbf[]<b>{z}:\r\n[]{x}:\n[]<a>{old}:\na:0\n[]<a>{y}:\n1\na:2\nb:3\n4\n[=2]\n";
+    let mut reader = ToonlReader::new(lines(input));
+    assert_eq!(
+        reader.next().unwrap().unwrap().to_json_value(),
+        json!({"old": 0})
+    );
+    assert_eq!(
+        reader.next().unwrap().unwrap().to_json_value(),
+        json!({"x": 1})
+    );
+    let cursor = reader.cursor().unwrap();
+    let restored = ToonlCursor::from_json_str(&cursor.to_json_string()).unwrap();
+    let legacy = ToonlCursor::new(
+        cursor.byte_offset,
+        cursor.active_header_line,
+        cursor.rows_since_header,
+    );
+    for cursor in [restored, legacy] {
+        let resumed = ToonlReader::resume_from_bytes(input, cursor)
+            .unwrap()
+            .map(|row| row.unwrap().to_json_value())
+            .collect::<Vec<_>>();
+        assert_eq!(resumed, [json!({"y": 2}), json!({"z": 3}), json!({"x": 4})]);
+    }
+}
+
+#[test]
 fn toonl_reader_resumes_across_continuation_headers() {
     let input = b"[]{id,name}:\n1,Ada\n2,Linus\n[~]{id,name}:\n3,Grace\n[=3]\n";
     let mut reader = ToonlReader::new(lines(input));
@@ -559,6 +616,34 @@ fn toonl_cursor_tracks_raw_line_endings_across_short_reads() {
     assert_eq!(second.to_json_value()["note"], "終");
     assert!(reader.next().is_none());
     assert_eq!(reader.cursor().unwrap().byte_offset, wire.len() as u64);
+}
+
+#[test]
+fn toonl_writer_preserves_wide_column_order_and_first_duplicate_value() {
+    let columns = (0..128).map(|i| format!("c{i}")).collect::<Vec<_>>();
+    let cells = (0..128).map(|i| i.to_string()).collect::<Vec<_>>();
+    let header = columns.join(",");
+    let row = cells.join(",");
+    let reverse_header = columns.iter().rev().cloned().collect::<Vec<_>>().join(",");
+    let reverse_row = cells.iter().rev().cloned().collect::<Vec<_>>().join(",");
+    let input = format!(
+        "[]{{{header}}}:\n{row}\n{row}\n[]{{{reverse_header}}}:\n{reverse_row}\n[]{{x,x}}:\n1,2\n"
+    );
+    let mut writer = ToonlWriter::new(Vec::new());
+    let mut tagged = ToonlWriter::new(Vec::new());
+    for record in ToonlReader::new(lines(input.as_bytes())) {
+        let record = record.unwrap();
+        writer.write_record(&record).unwrap();
+        tagged.write_tagged_record("a", &record).unwrap();
+    }
+    assert_eq!(
+        String::from_utf8(writer.finish().unwrap()).unwrap(),
+        format!("[]{{{header}}}:\n{row}\n{row}\n{row}\n[=3]\n[]{{x,x}}:\n1,1\n[=1]\n")
+    );
+    assert_eq!(
+        String::from_utf8(tagged.finish().unwrap()).unwrap(),
+        format!("[]<a>{{{header}}}:\na:{row}\na:{row}\na:{row}\n[]<a>{{x,x}}:\na:1,1\n")
+    );
 }
 
 #[test]

@@ -404,11 +404,11 @@ async function* decodedChunks(source) {
     return
   }
   if (source instanceof Uint8Array) {
-    yield new TextDecoder().decode(source)
+    yield TEXT_DECODER.decode(source)
     return
   }
 
-  const decoder = new TextDecoder()
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
   for await (const chunk of source) {
     yield chunkText(decoder, chunk, true)
   }
@@ -456,7 +456,7 @@ function parseCursorHeader(cursor) {
   if (typeof cursor.activeHeaderLine !== 'string' || cursor.activeHeaderLine === '') {
     throw toonlError(0, 'invalid cursor activeHeaderLine')
   }
-  const header = parseHeaderLine(cursor.activeHeaderLine.replace(/\r?\n$/, '').replace(/ +$/, ''), 0)
+  const header = parseHeaderLine(cursor.activeHeaderLine.replace(/\r\n?$|\n$/, '').replace(/ +$/, ''), 0)
   if (header === null || header.continuation || header.tag !== null) {
     throw toonlError(0, 'invalid cursor activeHeaderLine')
   }
@@ -529,11 +529,33 @@ function sourceBytesForResume(source) {
   return null
 }
 
+function openTaggedLane(state, header) {
+  const { tag, delimiter, fields, fieldText } = header
+  if (!state.taggedLanes.has(tag) && state.taggedLanes.size >= TAGGED_LANE_LIMIT) {
+    throw toonlError(state.lineNumber, 'too many tagged lanes')
+  }
+  state.taggedLanes.set(tag, { delimiter, fields, fieldText, rowCount: 0 })
+}
+
+function restoreTaggedLanes(state, prefix) {
+  const first = prefix[0] === 0xef && prefix[1] === 0xbb && prefix[2] === 0xbf ? 3 : 0
+  for (let i = prefix.indexOf(0x5b, first); i !== -1; i = prefix.indexOf(0x5b, i + 1)) {
+    if ((i !== first && prefix[i - 1] !== 10) || prefix[i + 1] !== 0x5d || prefix[i + 2] !== 0x3c) continue
+    const newline = prefix.indexOf(10, i)
+    const line = TEXT_DECODER.decode(prefix.subarray(i, newline === -1 ? prefix.length : newline))
+    openTaggedLane(state, parseHeaderLine(line.replace(/\r$/, ''), 0))
+  }
+}
+
 function consumeDecodeLine(state, line, rawLine = undefined): {} | undefined {
   state.lineNumber += 1
   if (rawLine !== undefined) {
-    state.byteOffset += byteLength(rawLine)
     state.lastLine = rawLine
+    if (state.byteOffset === 0 && rawLine.startsWith('\uFEFF')) {
+      line = line.slice(1)
+      rawLine = rawLine.slice(1)
+    }
+    state.byteOffset += byteLength(state.lastLine)
   }
   if (line === '') return undefined
 
@@ -557,16 +579,7 @@ function consumeDecodeLine(state, line, rawLine = undefined): {} | undefined {
     return undefined
   }
   if (step.kind === 'tag-header') {
-    const tag = step.header.tag
-    if (!state.taggedLanes.has(tag) && state.taggedLanes.size >= TAGGED_LANE_LIMIT) {
-      throw toonlError(state.lineNumber, 'too many tagged lanes')
-    }
-    state.taggedLanes.set(tag, {
-      delimiter: step.header.delimiter,
-      fields: step.header.fields,
-      fieldText: step.header.fieldText,
-      rowCount: 0,
-    })
+    openTaggedLane(state, step.header)
     return undefined
   }
   if (step.kind === 'tagged-row') {
@@ -601,6 +614,7 @@ export class ToonlReader {
         throw toonlError(0, 'cursor resume requires a string or Uint8Array source')
       }
       validateResumeBytes(bytes, this.#cursor)
+      restoreTaggedLanes(this.#state, bytes.subarray(0, this.#cursor.byteOffset))
       source = TEXT_DECODER.decode(bytes.subarray(this.#cursor.byteOffset))
     }
 

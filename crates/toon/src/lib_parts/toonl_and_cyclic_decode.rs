@@ -175,7 +175,7 @@ pub fn encode_toonl_values(values: &[Value]) -> Result<String, ToonlError> {
 
     for value in values {
         let previous = encoder.as_ref().map(ToonlEncoder::fields);
-        if let Some(fields) = changed_toonl_fields(value, previous, &mut fields_by_shape)? {
+        if let Some((fields, _)) = changed_toonl_fields(value, previous, &mut fields_by_shape)? {
             if let Some(encoder) = encoder.take() {
                 output.push_str(&encoder.finish());
             }
@@ -204,6 +204,7 @@ impl<W: Write> ToonlWriter<W> {
             writer,
             delimiter,
             fields: None,
+            unique_fields: false,
             header_fields: None,
             fields_by_shape: BTreeMap::new(),
             tagged_lanes: HashMap::new(),
@@ -233,12 +234,13 @@ impl<W: Write> ToonlWriter<W> {
             return Err(toonl_error(0, "TOONL writer is closed"));
         }
         validate_toonl_delimiter(self.delimiter)?;
-        if let Some(fields) =
+        if let Some((fields, unique_fields)) =
             changed_toonl_fields(record, self.fields.as_deref(), &mut self.fields_by_shape)?
         {
             self.close_segment()?;
             self.write_header(&fields)?;
             self.fields = Some(fields);
+            self.unique_fields = unique_fields;
             self.row_count = 0;
             self.rows_since_continuation = 0;
             self.bytes_since_continuation = 0;
@@ -306,9 +308,12 @@ impl<W: Write> ToonlWriter<W> {
             None
         };
         let changed = changed_toonl_fields(record, previous, &mut lane.fields_by_shape)?;
-        let fields = changed.as_deref().or(previous).expect("row has fields");
-        let row = toonl_value_row(record, fields, DOCUMENT_DELIMITER, Some(tag))?;
-        if let Some(fields) = changed {
+        let (fields, unique_fields) = match &changed {
+            Some((fields, unique)) => (fields.as_slice(), *unique),
+            None => (previous.expect("row has fields"), lane.unique_fields),
+        };
+        let row = toonl_value_row(record, fields, unique_fields, DOCUMENT_DELIMITER, Some(tag))?;
+        if let Some((fields, unique_fields)) = changed {
             if lane.fields.as_ref() != Some(&fields) {
                 let header_fields = toonl_header_fields(DOCUMENT_DELIMITER, &fields);
                 self.writer
@@ -317,6 +322,7 @@ impl<W: Write> ToonlWriter<W> {
                 lane.fields = Some(fields);
             }
             lane.fields_from_record = true;
+            lane.unique_fields = unique_fields;
         }
 
         self.writer
@@ -376,7 +382,7 @@ impl<W: Write> ToonlWriter<W> {
             .fields
             .as_ref()
             .expect("fields are set before rows are written");
-        let row = toonl_value_row(value, fields, self.delimiter, None)?;
+        let row = toonl_value_row(value, fields, self.unique_fields, self.delimiter, None)?;
         self.writer
             .write_all(row.as_bytes())
             .map_err(write_toonl_error)?;
@@ -507,8 +513,13 @@ impl<R: BufRead> Iterator for ToonlRowReader<R> {
             self.line_number += 1;
 
             let raw = std::mem::take(&mut self.line);
-            let line = raw.trim_end_matches('\n').trim_end_matches('\r');
-            let result = match self.consume_control_line(line, &raw) {
+            let content = if line_start_offset == 0 {
+                raw.strip_prefix('\u{feff}').unwrap_or(&raw)
+            } else {
+                &raw
+            };
+            let line = content.trim_end_matches('\n').trim_end_matches('\r');
+            let result = match self.consume_control_line(line, content) {
                 Ok(true) => None,
                 Ok(false) => Some(self.current_row_value(line)),
                 Err(error) => {
@@ -648,9 +659,9 @@ impl ToonlRowReader<std::io::Cursor<Vec<u8>>> {
             )));
         }
 
-        let suffix = input[cursor.byte_offset as usize..].to_vec();
-        Ok(Self {
-            reader: std::io::Cursor::new(suffix),
+        let (prefix, suffix) = input.split_at(cursor.byte_offset as usize);
+        let mut reader = Self {
+            reader: std::io::Cursor::new(suffix.to_vec()),
             line: String::new(),
             line_number: 0,
             byte_offset: cursor.byte_offset,
@@ -665,7 +676,22 @@ impl ToonlRowReader<std::io::Cursor<Vec<u8>>> {
             }),
             tagged_lanes: HashMap::new(),
             finished: false,
-        })
+        };
+        let prefix = prefix.strip_prefix(b"\xef\xbb\xbf").unwrap_or(prefix);
+        for start in memchr::memmem::find_iter(prefix, b"[]<") {
+            if start != 0 && prefix[start - 1] != b'\n' {
+                continue;
+            }
+            let tail = &prefix[start..];
+            let end = memchr::memchr(b'\n', tail).unwrap_or(tail.len());
+            let line = std::str::from_utf8(&tail[..end])
+                .map_err(|error| ToonlResumeError::Parse(toonl_error(0, error.to_string())))?
+                .trim_end_matches('\r');
+            reader
+                .consume_control_line(line, line)
+                .map_err(ToonlResumeError::Parse)?;
+        }
+        Ok(reader)
     }
 }
 

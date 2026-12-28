@@ -333,6 +333,7 @@ fn toonl_value_fields(value: &Value) -> Result<Vec<String>, ToonlError> {
 fn toonl_value_row(
     value: &Value,
     fields: &[String],
+    unique_fields: bool,
     delimiter: char,
     tag: Option<&str>,
 ) -> Result<String, ToonlError> {
@@ -345,8 +346,12 @@ fn toonl_value_row(
         row.push(':');
     }
     for (index, field) in fields.iter().enumerate() {
-        let Some(value) = document.get(field) else {
-            return Err(toonl_error(0, "TOONL output schema changed"));
+        let value = if unique_fields && document.fields[index].key == *field {
+            &document.fields[index].value
+        } else {
+            document
+                .get(field)
+                .ok_or_else(|| toonl_error(0, "TOONL output schema changed"))?
         };
         if !value.is_primitive() {
             return Err(toonl_error(0, "TOONL rows must be flat objects"));
@@ -370,7 +375,7 @@ fn changed_toonl_fields(
     value: &Value,
     previous: Option<&[String]>,
     fields_by_shape: &mut BTreeMap<Vec<String>, Vec<String>>,
-) -> Result<Option<Vec<String>>, ToonlError> {
+) -> Result<Option<(Vec<String>, bool)>, ToonlError> {
     if let (Value::Object(document), Some(fields)) = (value, previous) {
         if document.fields.len() == fields.len()
             && document
@@ -383,12 +388,10 @@ fn changed_toonl_fields(
         }
     }
     let fields = toonl_value_fields(value)?;
-    let key = toonl_shape_key(&fields);
-    if let Some(canonical) = fields_by_shape.get(&key) {
-        return Ok((previous != Some(canonical.as_slice())).then(|| canonical.clone()));
-    }
-    fields_by_shape.insert(key, fields.clone());
-    Ok(Some(fields))
+    let entry = fields_by_shape.entry(toonl_shape_key(&fields));
+    let unique = entry.key().windows(2).all(|pair| pair[0] != pair[1]);
+    let canonical = entry.or_insert(fields);
+    Ok((previous != Some(canonical.as_slice())).then(|| (canonical.clone(), unique)))
 }
 
 fn toonl_error(line: usize, message: impl Into<String>) -> ToonlError {
