@@ -12,8 +12,10 @@ export function tabularFields(rows, options = {}) {
     for (const row of rows) {
         if (!isPlainObject(row) || Object.keys(row).length !== firstKeys.length)
             return undefined;
-        if (firstKeys.some((key) => !Object.prototype.hasOwnProperty.call(row, key)))
-            return undefined;
+        for (const key of firstKeys) {
+            if (!Object.hasOwn(row, key))
+                return undefined;
+        }
     }
     const fields = [];
     for (const name of firstKeys) {

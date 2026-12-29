@@ -1,7 +1,47 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { decode, encode } from '../dist/index.js'
+import { decode, encode, encodeLines } from '../dist/index.js'
+
+test('flat rows follow header order and keep their own cells in adjacent tables', () => {
+  const rows = [
+    { id: 1, label: 'left|right', ok: true },
+    { ok: false, label: '', id: 2 },
+    { label: null, id: 3, ok: null },
+  ]
+  const data = { rows, next: [{ note: 'a' }, { note: 'b' }] }
+  const keyed = { a: rows[0], 'b:c': rows[1], c: rows[2] }
+  const lines = [
+    'rows[3|]{id|label|ok}:',
+    '  1|"left|right"|true',
+    '  2|""|false',
+    '  3|null|null',
+    'next[2|]{note}:',
+    '  a',
+    '  b',
+  ]
+  for (const profile of ['canonical', 'reddb']) {
+    const options = { profile, delimiter: '|' }
+    const saved = encodeLines(data, options)
+    const wire = encode(keyed, options)
+    assert.equal(wire, [
+      '[3:|]{id|label|ok}:',
+      '  a: 1|"left|right"|true',
+      '  "b:c": 2|""|false',
+      '  c: 3|null|null',
+    ].join('\n'))
+    assert.deepEqual(decode(wire, options), keyed)
+    assert.deepEqual([...saved], lines)
+    assert.equal(encode(data, options), lines.join('\n'))
+  }
+})
+
+test('an inherited name cannot fill a missing table column', () => {
+  const rows = [{ id: 1, toString: 'own' }, { id: 2, other: 'value' }]
+  const wire = encode(rows)
+  assert.equal(wire, '[2]:\n  - id: 1\n    toString: own\n  - id: 2\n    other: value')
+  assert.deepEqual(decode(wire), rows)
+})
 
 test('Map keys must be valid Unicode after string conversion', () => {
   for (const key of ['a\ud800', '\udfff', { toString: () => 'key\ud800' }]) {

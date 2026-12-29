@@ -106,13 +106,26 @@ function encodeTable(key, value, fields, depth, options, listHead = false) {
     const rowDepth = depth + (listHead ? 2 : 1);
     const rowIndent = indentation(rowDepth, options);
     const lines = [prefix + header(key, rows.length, fields, options.delimiter, keyed)];
+    const cells = fields.every(isScalarColumn) ? new Array(fields.length) : undefined;
     for (const row of rows) {
         const label = keyed ? canonicalKey(row[0]) + ': ' : '';
-        const encoded = encodeTabularRow(keyed ? row[1] : row, fields, rowDepth + 1, options);
+        const record = keyed ? row[1] : row;
+        if (cells) {
+            for (let i = 0; i < fields.length; i++) {
+                cells[i] = primitiveText(record[fields[i].name], options.delimiter);
+            }
+            lines.push(rowIndent + label + cells.join(options.delimiter));
+            continue;
+        }
+        const encoded = encodeTabularRow(record, fields, rowDepth + 1, options);
         lines.push(rowIndent + label + encoded.cells);
         lines.push(...encoded.children);
     }
     return lines;
+}
+function isScalarColumn(field) {
+    return field.children === undefined && field.fixedLength === undefined &&
+        field.listDelimiter === undefined && !field.childTable && !field.self;
 }
 function encodeArray(key, value, depth, options, listHead = false) {
     checkDepth(depth, options);
