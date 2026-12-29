@@ -35,6 +35,18 @@ reddb_io_toon_rpc::define_rpc_server! {
     }
 }
 
+#[cfg(windows)]
+fn tune_response_buffer(stream: &TcpStream) {
+    const MIN_SEND_BUFFER: usize = 128 * 1024;
+    let socket = socket2::SockRef::from(stream);
+    if socket
+        .send_buffer_size()
+        .is_ok_and(|size| size < MIN_SEND_BUFFER)
+    {
+        let _ = socket.set_send_buffer_size(MIN_SEND_BUFFER);
+    }
+}
+
 async fn serve_stream(
     stream: TcpStream,
     dispatcher: Dispatcher,
@@ -42,6 +54,8 @@ async fn serve_stream(
     shutdown: Shutdown,
 ) {
     let _ = stream.set_nodelay(true);
+    #[cfg(windows)]
+    tune_response_buffer(&stream);
     let dispatcher = dispatcher.with_max_batch_length(limits.max_batch_length);
     let (reader, writer) = stream.into_split();
     let _ = serve_framed_with(reader, writer, &dispatcher, &limits, shutdown).await;
@@ -183,6 +197,59 @@ mod tests {
             matches!(missing, ClientError::Rpc(error) if error.code == ErrorCode::MethodNotFound)
         );
         client.close().await.unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn keeps_room_for_follow_up_frames_without_shrinking_a_larger_send_buffer() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let socket = socket2::SockRef::from(&stream);
+        socket.set_send_buffer_size(64 * 1024).unwrap();
+        tune_response_buffer(&stream);
+        assert!(socket.send_buffer_size().unwrap() >= 128 * 1024);
+        socket.set_send_buffer_size(512 * 1024).unwrap();
+        let larger = socket.send_buffer_size().unwrap();
+        tune_response_buffer(&stream);
+        assert_eq!(socket.send_buffer_size().unwrap(), larger);
+    }
+
+    #[tokio::test]
+    async fn large_reply_and_follow_up_calls_preserve_payloads_and_ids() {
+        use reddb_io_toon_rpc::{encode_frame, response_from_wire, FrameReader, Id};
+        let mut dispatcher = Dispatcher::new();
+        dispatcher.register("get", |_, id| match id {
+            Id::Number(0) => Ok(json!("x".repeat(96 * 1024))),
+            Id::Number(n) => Ok(json!(n)),
+            _ => unreachable!(),
+        });
+        let server = TcpServer::bind("127.0.0.1:0", dispatcher).await.unwrap();
+        let addr = server.local_addr().unwrap();
+        tokio::spawn(server.serve());
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let mut requests = Vec::new();
+        for n in 0..64 {
+            let call = format!("toonrpc: \"1.0\"\nmethod: get\nid: {n}");
+            requests.extend(encode_frame(call.as_bytes()));
+        }
+        stream.write_all(&requests).await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut reader = FrameReader::new(stream);
+        for n in 0..64 {
+            let doc = reader.next_document().await.unwrap().unwrap();
+            let response = response_from_wire(&doc).unwrap();
+            let expected = if n == 0 {
+                json!("x".repeat(96 * 1024))
+            } else {
+                json!(n)
+            };
+            assert_eq!(response.id, Id::Number(n));
+            assert_eq!(response.result, Some(expected));
+        }
+        assert!(reader.next_document().await.unwrap().is_none());
     }
 
     #[tokio::test]

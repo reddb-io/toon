@@ -354,7 +354,7 @@ impl Inner {
             Err(_) => return self.diagnostic(DiagnosticReason::ParseError, None, None),
         };
         let ToonValue::Array(Array::List(entries)) = root else {
-            match response_from_toon(&root) {
+            match response_from_toon(root) {
                 Ok(response) => {
                     self.settle(response, None, scope);
                 }
@@ -366,7 +366,7 @@ impl Inner {
             return self.diagnostic(DiagnosticReason::InvalidResponse, None, None);
         }
         let mut settled_ids = HashSet::new();
-        for (index, entry) in entries.iter().enumerate() {
+        for (index, entry) in entries.into_iter().enumerate() {
             match response_from_toon(entry) {
                 Err(_) => self.diagnostic(DiagnosticReason::InvalidResponse, Some(index), None),
                 Ok(response) if settled_ids.contains(&response.id) => {

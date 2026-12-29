@@ -9,14 +9,13 @@ const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 pub fn from_wire(raw: &[u8]) -> Result<Message, RpcError> {
     let toon_value = decode_wire_value(raw)?;
-    if let ToonValue::Array(Array::List(entries)) = &toon_value {
+    if let ToonValue::Array(Array::List(entries)) = toon_value {
         return Ok(message_from_toon_batch(entries));
     }
-    if let Err(reason) = validate_toon_value(&toon_value) {
-        return Ok(Message::Invalid(reason));
-    }
-
-    let value = toon_value.to_json_value();
+    let value = match validated_json(toon_value) {
+        Ok(value) => value,
+        Err(reason) => return Ok(Message::Invalid(reason)),
+    };
     Ok(if !value.is_object() {
         Message::Invalid("request must be an object or non-empty array".into())
     } else if value.get("method").is_some() {
@@ -33,13 +32,12 @@ pub fn from_wire(raw: &[u8]) -> Result<Message, RpcError> {
 
 /// Decode one response without classifying request-shaped unknown members first.
 pub fn response_from_wire(raw: &[u8]) -> Result<Response, RpcError> {
-    response_from_toon(&decode_wire_value(raw)?)
+    response_from_toon(decode_wire_value(raw)?)
 }
 
 /// Validate one already-decoded response document, such as a batch entry.
-pub(crate) fn response_from_toon(toon_value: &ToonValue) -> Result<Response, RpcError> {
-    validate_toon_value(toon_value).map_err(RpcError::InvalidRequest)?;
-    let value = toon_value.to_json_value();
+pub(crate) fn response_from_toon(toon_value: ToonValue) -> Result<Response, RpcError> {
+    let value = validated_json(toon_value).map_err(RpcError::InvalidRequest)?;
     serde_json::from_value(value).map_err(|error| RpcError::InvalidRequest(error.to_string()))
 }
 
@@ -50,15 +48,17 @@ pub(crate) fn decode_wire_value(raw: &[u8]) -> Result<ToonValue, RpcError> {
         .map_err(|e| RpcError::ParseError(format!("TOON parse error: {}", e.message())))
 }
 
-fn message_from_toon_batch(entries: &[ToonValue]) -> Message {
+fn validated_json(value: ToonValue) -> Result<Value, String> {
+    validate_toon_value(&value)?;
+    Ok(value.into_json_value())
+}
+
+fn message_from_toon_batch(entries: Vec<ToonValue>) -> Message {
     if entries.is_empty() {
         return Message::Invalid("empty batch".into());
     }
 
-    let validated = entries
-        .iter()
-        .map(|entry| validate_toon_value(entry).map(|()| entry.to_json_value()))
-        .collect::<Vec<_>>();
+    let validated = entries.into_iter().map(validated_json).collect::<Vec<_>>();
     let responses = validated
         .iter()
         .map(|entry| {
@@ -373,6 +373,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn decoded_batches_preserve_nested_values_and_per_entry_errors() {
+        let request = Request::new(
+            "tools/call".into(),
+            Params::ByPosition(vec![json!({"x": ["a\nb", true, null, -0.25]})]),
+            Id::String("key".into()),
+        );
+        let call = Message::Single(Call::Request(request.clone()));
+        let entry = decode_wire_value(&to_wire(&call).unwrap()).unwrap();
+        let batch = ToonValue::Array(Array::List(vec![
+            entry,
+            ToonValue::Number("9007199254740992".into()),
+        ]));
+        assert_eq!(
+            from_wire(&encode_value(batch).unwrap()).unwrap(),
+            Message::Batch(vec![
+                Call::Request(request),
+                Call::Invalid("core integer is outside the safe range: 9007199254740992".into())
+            ])
+        );
+
+        let responses = Message::BatchResponse(vec![
+            Response::success(json!({"rows": [{"name": "a\nb"}]}), Id::Number(9)),
+            Response::success(Value::Null, Id::String("key".into())),
+        ]);
+        assert_eq!(from_wire(&to_wire(&responses).unwrap()).unwrap(), responses);
     }
 
     #[test]

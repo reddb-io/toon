@@ -14,7 +14,7 @@ use tokio::sync::Mutex;
 
 use crate::dispatcher::Dispatcher;
 use crate::error::{Error, ErrorCode, RpcError};
-use crate::framing::{encode_frame, FrameDecoder};
+use crate::framing::{fill_frame, FrameDecoder, MAX_LENGTH_DIGITS};
 use crate::limits::Limits;
 use crate::protocol::{Message, Response};
 use crate::server::Shutdown;
@@ -106,17 +106,31 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(
     writer: &mut W,
     document: &[u8],
 ) -> Result<(), RpcError> {
-    writer
-        .write_all(&encode_frame(document))
-        .await
-        .map_err(transport_error)?;
+    write_buffered(writer, &mut Vec::new(), document).await
+}
+
+async fn write_buffered<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    scratch: &mut Vec<u8>,
+    document: &[u8],
+) -> Result<(), RpcError> {
+    const MAX_REUSABLE_BYTES: usize = 128 * 1024;
+    let mut temporary = Vec::new();
+    let frame = if document.len() <= MAX_REUSABLE_BYTES - MAX_LENGTH_DIGITS - 2 {
+        scratch
+    } else {
+        &mut temporary
+    };
+    fill_frame(frame, document);
+    writer.write_all(frame).await.map_err(transport_error)?;
+    drop(temporary);
     writer.flush().await.map_err(transport_error)
 }
 
 /// A duplex transport over any byte stream, framed per §8.1.
 pub struct FramedTransport<R, W> {
     reader: Mutex<FrameReader<R>>,
-    writer: Mutex<Option<W>>,
+    writer: Mutex<Option<(W, Vec<u8>)>>,
 }
 
 impl<R, W> FramedTransport<R, W>
@@ -131,7 +145,7 @@ where
     pub fn with_decoder(reader: R, writer: W, decoder: FrameDecoder) -> Self {
         Self {
             reader: Mutex::new(FrameReader::with_decoder(reader, decoder)),
-            writer: Mutex::new(Some(writer)),
+            writer: Mutex::new(Some((writer, Vec::new()))),
         }
     }
 }
@@ -144,10 +158,10 @@ where
 {
     async fn send(&self, document: Vec<u8>) -> Result<(), RpcError> {
         let mut writer = self.writer.lock().await;
-        let writer = writer
+        let (writer, scratch) = writer
             .as_mut()
             .ok_or_else(|| RpcError::TransportError("transport is closed".into()))?;
-        write_frame(writer, &document).await
+        write_buffered(writer, scratch, &document).await
     }
 
     async fn recv(&self) -> Result<Option<Vec<u8>>, RpcError> {
@@ -155,7 +169,7 @@ where
     }
 
     async fn close(&self) -> Result<(), RpcError> {
-        if let Some(mut writer) = self.writer.lock().await.take() {
+        if let Some((mut writer, _)) = self.writer.lock().await.take() {
             writer.shutdown().await.map_err(transport_error)?;
         }
         Ok(())
@@ -194,6 +208,7 @@ where
 {
     let decoder = FrameDecoder::with_max_frame_bytes(limits.max_frame_bytes);
     let mut reader = FrameReader::with_decoder(reader, decoder);
+    let mut scratch = Vec::new();
     loop {
         let next = tokio::select! {
             _ = shutdown.requested() => break,
@@ -202,7 +217,7 @@ where
         let Some(document) = next else { break };
         let response = dispatch_document(dispatcher, &document);
         if !response.is_empty() {
-            write_frame(&mut writer, &response).await?;
+            write_buffered(&mut writer, &mut scratch, &response).await?;
         }
     }
     writer.shutdown().await.map_err(transport_error)
@@ -232,4 +247,43 @@ pub fn dispatch_document(dispatcher: &Dispatcher, document: &[u8]) -> Vec<u8> {
 
 fn transport_error(error: impl std::fmt::Display) -> RpcError {
     RpcError::TransportError(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn buffered_writes_survive_partial_writes_and_release_oversized_frames() {
+        let (writer, mut reader) = tokio::io::duplex(257);
+        let transport = FramedTransport::new(tokio::io::empty(), writer);
+        let documents = [
+            b"first".to_vec(),
+            vec![0x7f; 256 * 1024],
+            Vec::new(),
+            b"a\nb".to_vec(),
+        ];
+        let mut expected = Vec::new();
+        for document in &documents {
+            expected.extend_from_slice(format!("{}\n", document.len()).as_bytes());
+            expected.extend_from_slice(document);
+            expected.push(b'\n');
+        }
+        let send = async {
+            let mut storage = None;
+            for document in documents {
+                transport.send(document).await.unwrap();
+                let writer = transport.writer.lock().await;
+                let scratch = &writer.as_ref().unwrap().1;
+                let state = (scratch.capacity(), scratch.as_ptr() as usize);
+                assert_eq!(*storage.get_or_insert(state), state);
+            }
+            transport.close().await.unwrap();
+            assert!(transport.send(vec![1]).await.is_err());
+        };
+        let mut bytes = Vec::new();
+        let ((), result) = tokio::join!(send, reader.read_to_end(&mut bytes));
+        assert_eq!(result.unwrap(), expected.len());
+        assert_eq!(bytes, expected);
+    }
 }

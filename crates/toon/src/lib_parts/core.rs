@@ -659,6 +659,23 @@ impl Value {
         encode_with_options(self, options)
     }
 
+    pub fn into_json_value(self) -> serde_json::Value {
+        match self {
+            Self::String(text) => serde_json::Value::String(text),
+            Self::Array(Array::List(values)) => serde_json::Value::Array(
+                values.into_iter().map(Self::into_json_value).collect(),
+            ),
+            Self::Object(document) => {
+                let mut map = serde_json::Map::with_capacity(document.len());
+                for field in document.fields {
+                    map.insert(field.key, field.value.into_json_value());
+                }
+                serde_json::Value::Object(map)
+            }
+            other => other.to_json_value(),
+        }
+    }
+
     pub fn to_json_value(&self) -> serde_json::Value {
         match self {
             Self::Array(array) => array.to_json_value(),

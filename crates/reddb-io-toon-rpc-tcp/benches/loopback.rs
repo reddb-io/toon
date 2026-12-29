@@ -104,24 +104,27 @@ async fn main() {
             for start in (0..512).step_by(cap) {
                 batch(&clients, width, mixed, start).await;
             }
-            let mut s = Vec::new();
+            let count = if cap == 1 { 4_096 } else { 65_536 };
+            let mut s = Vec::with_capacity(count);
             let begin = Instant::now();
-            for start in (0..4096).step_by(cap) {
+            for start in (0..count).step_by(cap) {
                 s.extend(batch(&clients, width, mixed, start).await);
             }
             let seconds = begin.elapsed().as_secs_f64();
             let mut queued: Vec<_> = s.iter().map(|p| p.1).collect();
             queued.sort_unstable();
             s.sort_unstable();
-            let q = |p: usize| s[(s.len() * p).div_ceil(100) - 1].0.as_secs_f64() * 1e3;
+            let rank = |per_mille: usize| (s.len() * per_mille).div_ceil(1000) - 1;
+            let q = |p| s[rank(p)].0.as_secs_f64() * 1e3;
+            let burst = |p| queued[rank(p)].as_secs_f64() * 1e3;
             println!(
                 "{}",
                 json!({
                     "iteration":iteration,"connections":connections,"width":width,
                     "concurrent":cap,"mixed":mixed,"count":s.len(),
                     "rate":(s.len() as f64/seconds).round() as u64,
-                    "p50":q(50),"p95":q(95),"p99":q(99),
-                    "burstP99":queued[(queued.len()*99).div_ceil(100)-1].as_secs_f64()*1e3
+                    "p50":q(500),"p95":q(950),"p99":q(990),"p999":q(999),
+                    "burstP99":burst(990),"burstP999":burst(999)
                 })
             );
             for c in clients {
