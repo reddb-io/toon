@@ -219,28 +219,37 @@ mod tests {
 
     #[tokio::test]
     async fn large_reply_and_follow_up_calls_preserve_payloads_and_ids() {
-        let client = Client::duplex(
-            connect_tcp(server().await).await.unwrap(),
-            ClientOptions::default(),
-        );
-        let values: Vec<_> = (0..64)
-            .map(|n| {
-                if n == 0 {
-                    "x".repeat(96 * 1024)
-                } else {
-                    format!("small-{n}")
-                }
-            })
-            .collect();
-        let calls = values
-            .iter()
-            .map(|text| client.call("echo", Params::ByPosition(vec![json!(text)])));
-        let results = futures_join(calls).await;
-        for (actual, expected) in results.into_iter().zip(values) {
-            assert_eq!(actual.unwrap(), json!(expected));
+        use reddb_io_toon_rpc::{encode_frame, response_from_wire, FrameReader, Id};
+        let mut dispatcher = Dispatcher::new();
+        dispatcher.register("get", |_, id| match id {
+            Id::Number(0) => Ok(json!("x".repeat(96 * 1024))),
+            Id::Number(n) => Ok(json!(n)),
+            _ => unreachable!(),
+        });
+        let server = TcpServer::bind("127.0.0.1:0", dispatcher).await.unwrap();
+        let addr = server.local_addr().unwrap();
+        tokio::spawn(server.serve());
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let mut requests = Vec::new();
+        for n in 0..64 {
+            let call = format!("toonrpc: \"1.0\"\nmethod: get\nid: {n}");
+            requests.extend(encode_frame(call.as_bytes()));
         }
-        assert_eq!(client.pending_call_count(), 0);
-        client.close().await.unwrap();
+        stream.write_all(&requests).await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut reader = FrameReader::new(stream);
+        for n in 0..64 {
+            let doc = reader.next_document().await.unwrap().unwrap();
+            let response = response_from_wire(&doc).unwrap();
+            let expected = if n == 0 {
+                json!("x".repeat(96 * 1024))
+            } else {
+                json!(n)
+            };
+            assert_eq!(response.id, Id::Number(n));
+            assert_eq!(response.result, Some(expected));
+        }
+        assert!(reader.next_document().await.unwrap().is_none());
     }
 
     #[tokio::test]

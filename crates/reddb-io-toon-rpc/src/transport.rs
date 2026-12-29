@@ -123,6 +123,7 @@ async fn write_buffered<W: AsyncWrite + Unpin>(
     };
     fill_frame(frame, document);
     writer.write_all(frame).await.map_err(transport_error)?;
+    drop(temporary);
     writer.flush().await.map_err(transport_error)
 }
 
