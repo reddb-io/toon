@@ -1256,6 +1256,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "indexmap",
+ "itoa",
  "jsonschema",
  "reddb-io-toon",
  "serde",
@@ -1400,6 +1401,7 @@ version = "0.32.1"
 dependencies = [
  "reddb-io-toon-rpc",
  "serde_json",
+ "socket2",
  "tokio",
 ]
 

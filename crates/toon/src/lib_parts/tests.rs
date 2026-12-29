@@ -15,6 +15,28 @@ mod tests {
     }
 
     #[test]
+    fn consuming_json_conversion_moves_keys_and_strings_and_preserves_values() {
+        let value = Value::from_json_value(serde_json::json!({
+            "text": "r\u{e9}cit\n\u{1f980}",
+            "items": [null, true, {"key": "a:b"}, [], {}]
+        }));
+        let (key, Value::String(text)) = value.as_object().unwrap().entries().next().unwrap() else {
+            panic!("expected the first field to be text");
+        };
+        let pointers = (key.as_ptr(), text.as_ptr());
+        let expected = value.to_json_value();
+        let actual = value.into_json_value();
+        assert_eq!(actual.to_string(), expected.to_string());
+        let (key, text) = actual.as_object().unwrap().iter().next().unwrap();
+        assert_eq!((key.as_ptr(), text.as_str().unwrap().as_ptr()), pointers);
+
+        for raw in ["-0", "2.5e-3", "9007199254740991000000", "invalid"] {
+            let number = Value::Number(raw.into());
+            assert_eq!(number.to_json_value(), number.into_json_value());
+        }
+    }
+
+    #[test]
     fn escapes_mixed_ascii_controls_without_changing_unicode_boundaries() {
         let text = format!("a\u{100}{}\"\\\u{1f980}", (0..32).map(char::from).collect::<String>());
         let value = Value::String(text);

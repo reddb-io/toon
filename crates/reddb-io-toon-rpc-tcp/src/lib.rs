@@ -35,6 +35,18 @@ reddb_io_toon_rpc::define_rpc_server! {
     }
 }
 
+#[cfg(windows)]
+fn tune_response_buffer(stream: &TcpStream) {
+    const MIN_SEND_BUFFER: usize = 128 * 1024;
+    let socket = socket2::SockRef::from(stream);
+    if socket
+        .send_buffer_size()
+        .is_ok_and(|size| size < MIN_SEND_BUFFER)
+    {
+        let _ = socket.set_send_buffer_size(MIN_SEND_BUFFER);
+    }
+}
+
 async fn serve_stream(
     stream: TcpStream,
     dispatcher: Dispatcher,
@@ -42,6 +54,8 @@ async fn serve_stream(
     shutdown: Shutdown,
 ) {
     let _ = stream.set_nodelay(true);
+    #[cfg(windows)]
+    tune_response_buffer(&stream);
     let dispatcher = dispatcher.with_max_batch_length(limits.max_batch_length);
     let (reader, writer) = stream.into_split();
     let _ = serve_framed_with(reader, writer, &dispatcher, &limits, shutdown).await;
@@ -182,6 +196,50 @@ mod tests {
         assert!(
             matches!(missing, ClientError::Rpc(error) if error.code == ErrorCode::MethodNotFound)
         );
+        client.close().await.unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn keeps_room_for_follow_up_frames_without_shrinking_a_larger_send_buffer() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let socket = socket2::SockRef::from(&stream);
+        socket.set_send_buffer_size(64 * 1024).unwrap();
+        tune_response_buffer(&stream);
+        assert!(socket.send_buffer_size().unwrap() >= 128 * 1024);
+        socket.set_send_buffer_size(512 * 1024).unwrap();
+        let larger = socket.send_buffer_size().unwrap();
+        tune_response_buffer(&stream);
+        assert_eq!(socket.send_buffer_size().unwrap(), larger);
+    }
+
+    #[tokio::test]
+    async fn large_reply_and_follow_up_calls_preserve_payloads_and_ids() {
+        let client = Client::duplex(
+            connect_tcp(server().await).await.unwrap(),
+            ClientOptions::default(),
+        );
+        let values: Vec<_> = (0..64)
+            .map(|n| {
+                if n == 0 {
+                    "x".repeat(96 * 1024)
+                } else {
+                    format!("small-{n}")
+                }
+            })
+            .collect();
+        let calls = values
+            .iter()
+            .map(|text| client.call("echo", Params::ByPosition(vec![json!(text)])));
+        let results = futures_join(calls).await;
+        for (actual, expected) in results.into_iter().zip(values) {
+            assert_eq!(actual.unwrap(), json!(expected));
+        }
+        assert_eq!(client.pending_call_count(), 0);
         client.close().await.unwrap();
     }
 

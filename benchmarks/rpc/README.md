@@ -43,16 +43,23 @@ and does not predict the capacity of one server.
 
 The Rust loopback uses a four-thread Tokio runtime. Each of three rounds
 measures a single small request at a time, 256 concurrent small requests
-and 256 concurrent mixed requests. Each case warms up for 512 calls and
-measures 4,096. Parallel cases use four connections with 64 calls each.
-The mixed case uses the same key schedule and error checks as Node.
+and 256 concurrent mixed requests. Each case warms up for 512 calls.
+The single case measures 4,096 calls. Each parallel case measures 65,536
+calls over four connections with 64 calls each per burst. The mixed case
+uses the same key schedule and error checks as Node.
 
 Both loopback drivers print JSON. `rate` counts verified calls per second,
 including expected errors. `p50`, `p95` and `p99` measure milliseconds from
 each call to its checked result. `burstP99` starts the clock for every call
 before submitting the first one in its burst, including worker scheduling.
-Report multiple runs and their spread. A median below a target does not
-guarantee that every burst meets it.
+
+Rust also reports the 99.9th percentile in milliseconds for each clock as
+`p999` and `burstP999`. It uses the nearest rank for every percentile, keeping
+all measured calls. With 65,536 calls, 65 observations follow the p99.9 rank.
+With 4,096 calls, only four do, so a few slow calls can move that estimate
+substantially. Calls in one burst can share a delay. Report multiple runs
+and their spread. These loopback measurements do not establish a service
+latency guarantee.
 
 ## Compression trade-offs
 

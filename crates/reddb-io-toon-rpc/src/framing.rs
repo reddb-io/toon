@@ -21,6 +21,8 @@ pub const MAX_LENGTH_DIGITS: usize = 15;
 pub const DEFAULT_MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 const LF: u8 = b'\n';
+const MAX_RETAINED_CAPACITY: usize = 256 * 1024;
+const MAX_TAIL_TO_COPY: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("Invalid TOON-RPC stream frame: {0}")]
@@ -28,13 +30,20 @@ pub struct FramingError(pub String);
 
 /// Encode one complete RPC document as a single stream frame.
 pub fn encode_frame(document: &[u8]) -> Vec<u8> {
-    let header = document.len().to_string();
-    let mut frame = Vec::with_capacity(header.len() + document.len() + 2);
+    let mut frame = Vec::new();
+    fill_frame(&mut frame, document);
+    frame
+}
+
+pub(crate) fn fill_frame(frame: &mut Vec<u8>, document: &[u8]) {
+    let mut decimal = itoa::Buffer::new();
+    let header = decimal.format(document.len());
+    frame.clear();
+    frame.reserve_exact(header.len() + document.len() + 2);
     frame.extend_from_slice(header.as_bytes());
     frame.push(LF);
     frame.extend_from_slice(document);
     frame.push(LF);
-    frame
 }
 
 /// Incremental decoder: push arbitrary chunk splits in, take complete
@@ -89,10 +98,15 @@ impl FrameDecoder {
                 Err(reason) => return Err(self.fail(reason)),
             }
         }
-        if buffered {
-            self.buffer.drain(..offset);
-        } else {
+        if !buffered {
             self.buffer.extend_from_slice(&chunk[offset..]);
+        } else if offset != 0
+            && self.buffer.capacity() > MAX_RETAINED_CAPACITY
+            && self.buffer.len() - offset <= MAX_TAIL_TO_COPY
+        {
+            self.buffer = self.buffer[offset..].to_vec();
+        } else {
+            self.buffer.drain(..offset);
         }
         Ok(documents)
     }
@@ -247,6 +261,41 @@ mod tests {
         }
         decoder.finish().unwrap();
         assert_eq!(received, expected);
+    }
+
+    #[test]
+    fn releases_oversized_storage_and_keeps_the_next_partial_frame() {
+        let payload = vec![b'x'; 512 * 1024];
+        let frame = encode_frame(&payload);
+        for tail in [&b"\n"[..], b"\n4\nta"] {
+            let mut decoder = FrameDecoder::new();
+            assert!(decoder.push(&frame[..frame.len() - 1]).unwrap().is_empty());
+            assert!(decoder.buffer.capacity() > MAX_RETAINED_CAPACITY);
+            assert_eq!(decoder.push(tail).unwrap(), [payload.as_slice()]);
+            assert!(decoder.buffer.capacity() <= MAX_TAIL_TO_COPY);
+            if tail.len() == 1 {
+                assert_eq!(decoder.buffer.capacity(), 0);
+            } else {
+                assert_eq!(decoder.push(b"il\n").unwrap(), [b"tail".to_vec()]);
+            }
+            decoder.finish().unwrap();
+        }
+    }
+
+    #[test]
+    fn reuses_storage_for_common_fragmented_frames() {
+        let payload = vec![b'x'; 96 * 1024];
+        let frame = encode_frame(&payload);
+        let mut decoder = FrameDecoder::new();
+        let split = frame.len() / 2;
+        assert!(decoder.push(&frame[..split]).unwrap().is_empty());
+        assert_eq!(decoder.push(&frame[split..]).unwrap(), [payload.as_slice()]);
+        let capacity = decoder.buffer.capacity();
+        assert!(capacity >= frame.len());
+        assert!(decoder.push(&frame[..split]).unwrap().is_empty());
+        assert_eq!(decoder.push(&frame[split..]).unwrap(), [payload.as_slice()]);
+        assert_eq!(decoder.buffer.capacity(), capacity);
+        decoder.finish().unwrap();
     }
 
     #[test]
