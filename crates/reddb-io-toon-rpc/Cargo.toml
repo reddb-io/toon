@@ -8,7 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-reddb-io-toon = { path = "../toon", version = "0.32.1" }
+reddb-io-toon = { path = "../toon", version = "0.32.2" }
 tokio = { version = "1", features = ["full"] }
 thiserror = "2"
 bytes = "1"

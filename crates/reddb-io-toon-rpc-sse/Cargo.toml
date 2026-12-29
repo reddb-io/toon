@@ -8,8 +8,8 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-reddb-io-toon-rpc = { path = "../reddb-io-toon-rpc", version = "0.32.1" }
-reddb-io-toon-rpc-http = { path = "../reddb-io-toon-rpc-http", version = "0.32.1" }
+reddb-io-toon-rpc = { path = "../reddb-io-toon-rpc", version = "0.32.2" }
+reddb-io-toon-rpc-http = { path = "../reddb-io-toon-rpc-http", version = "0.32.2" }
 tokio = { version = "1", features = ["full"] }
 async-trait = "0.1"
 futures = "0.3"

@@ -12,8 +12,8 @@ name = "agent_server"
 path = "examples/agent_server.rs"
 
 [dependencies]
-reddb-io-toon-rpc = { path = "../reddb-io-toon-rpc", version = "0.32.1" }
-reddb-io-toon = { path = "../toon", version = "0.32.1" }
+reddb-io-toon-rpc = { path = "../reddb-io-toon-rpc", version = "0.32.2" }
+reddb-io-toon = { path = "../toon", version = "0.32.2" }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
