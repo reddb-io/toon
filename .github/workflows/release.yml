@@ -220,7 +220,9 @@ jobs:
           PUBLISH_CARGO=false
 
           normalize_version() { echo "${1#v}"; }
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "release_sha must be a 40-char commit SHA" >&2; exit 1; }
           git cat-file -e "${RELEASE_SHA}^{commit}"
+          git merge-base --is-ancestor "$RELEASE_SHA" "$GITHUB_SHA" || { echo "release_sha must be an ancestor of the checked-out ref" >&2; exit 1; }
           base_version() { git show "${RELEASE_SHA}:Cargo.toml" | awk -F'"' '/^version = /{print $2; exit}'; }
           next_version() { echo "$(base_version)-next.${GITHUB_RUN_NUMBER}"; }
 
@@ -622,6 +624,9 @@ jobs:
     # after every release-wide prepublication gate has passed.
     needs: [plan]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     if: |-
       ${{ !inputs.preview_platforms && (needs.plan.outputs.should_skip != 'true' && needs.plan.outputs.release_channel == 'stable' && needs.plan.outputs.publish_cargo == 'true') }}
     steps:
@@ -629,30 +634,38 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ needs.plan.outputs.release_sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.7.0
       - uses: dtolnay/rust-toolchain@stable
       - name: Sync release version
         run: bash scripts/sync-version.sh "${{ needs.plan.outputs.package_version }}"
       - name: Regenerate lockfile after version sync
         run: cargo generate-lockfile
+      - name: Authenticate crates.io publish WIF
+        id: cargo-wif
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          project_id: reddb-io-staging
+          workload_identity_provider: projects/551212850730/locations/global/workloadIdentityPools/org-cargo-publish-stg/providers/publish
+          create_credentials_file: false
+          export_environment_variables: false
       - name: Publish workspace crates (lockstep)
         env:
-          # cargo reads CARGO_REGISTRY_TOKEN from the environment directly.
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          GOOGLE_AUTH_TOKEN: ${{ steps.cargo-wif.outputs.auth_token }}
         run: |
           set -euo pipefail
-          if [[ -z "${CARGO_REGISTRY_TOKEN}" ]]; then
-            echo "::warning::CARGO_REGISTRY_TOKEN secret not set — skipping. Add a crates.io API token as CARGO_REGISTRY_TOKEN in repo secrets."
-            exit 0
-          fi
           VERSION="${{ needs.plan.outputs.package_version }}"
           publish_one() {
             local crate="$1"
+            local log_file="$RUNNER_TEMP/publish-${crate}.log"
+            rm -f "$log_file"
             echo "==> publish ${crate}@${VERSION}"
-            # tee instead of capture: output streams live, and stays on disk
-            # for the idempotent-case grep below.
-            if cargo publish --locked --allow-dirty -p "$crate" 2>&1 | tee "publish-${crate}.log"; then
+            # --output-file captures child output (redacted) without piping ::add-mask::
+            # away from runner stdout, preserving idempotent already-uploaded detection.
+            if node .github/scripts/org-wif-secret.mjs exec-cargo --output-file "$log_file" -- cargo publish --locked --allow-dirty -p "$crate"; then
               :
-            elif grep -qE "already uploaded|already exists" "publish-${crate}.log"; then
+            elif [[ -f "$log_file" ]] && grep -qE "already uploaded|already exists" "$log_file"; then
               echo "  ${crate}@${VERSION} already on crates.io — skipping publish"
             else
               return 1
@@ -687,6 +700,9 @@ jobs:
     # dispatched prereleases ship binaries on GitHub but never hit npm.
     needs: [plan]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     if: |-
       ${{ !inputs.preview_platforms && (needs.plan.outputs.should_skip != 'true' && needs.plan.outputs.release_channel == 'stable') }}
     steps:
@@ -704,42 +720,42 @@ jobs:
       - name: Sync release version
         run: bash scripts/sync-version.sh "${{ needs.plan.outputs.package_version }}"
       - name: Install
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --no-frozen-lockfile --ignore-scripts
       - name: Test
         run: pnpm -r test
+      - name: Authenticate npm publish WIF
+        id: npm-wif
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          project_id: reddb-io-staging
+          workload_identity_provider: projects/551212850730/locations/global/workloadIdentityPools/org-npm-publish-stg/providers/publish
+          create_credentials_file: false
+          export_environment_variables: false
       - name: Publish
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GOOGLE_AUTH_TOKEN: ${{ steps.npm-wif.outputs.auth_token }}
           CHANNEL: ${{ needs.plan.outputs.release_channel }}
           VERSION: ${{ needs.plan.outputs.package_version }}
         run: |
           set -euo pipefail
-          if [[ -z "${NPM_TOKEN}" ]]; then
-            echo "::warning::NPM_TOKEN secret not set — skipping. Add an npm automation token as NPM_TOKEN in repo secrets."
-            exit 0
-          fi
 
           # A prerelease must never move the `latest` dist-tag, so it goes out
           # under `next` — the same channel name the installer uses.
           TAG=latest
           [[ "${CHANNEL}" == "next" ]] && TAG=next
 
-          # GITHUB_ACTIONS is masked for the publish command only: pnpm ≥11
-          # sees that variable, auto-attempts OIDC trusted publishing, and this
-          # job has no `id-token: write`, so every stable run logged a
-          # "Skipped OIDC" warning — and pnpm has no opt-out setting. Token
-          # auth is the configured path; drop the mask once @reddb-io/toon has
-          # a trusted publisher on npmjs.com and this job gets `id-token: write`.
-          # tee instead of capture: output streams live, and stays on disk for
-          # the idempotent-case grep below.
+          # org-wif-secret.mjs fetches org-npm-token/versions/1, scrubs OIDC env
+          # vars, and clears GITHUB_ACTIONS so pnpm >=11 uses token auth cleanly.
+          # --output-file captures redacted child output per package without piping ::add-mask::.
           # The codec first, then the RPC packages that depend on it.
           publish_npm_pkg() {
             local pkg="$1"
+            local log_file="$RUNNER_TEMP/publish-npm-${pkg//[@\/]/_}.log"
+            rm -f "$log_file"
             echo "==> publish ${pkg}@${VERSION}"
-            if GITHUB_ACTIONS='' pnpm publish --filter "${pkg}" --access public --tag "${TAG}" --no-git-checks 2>&1 | tee publish.log; then
+            if node .github/scripts/org-wif-secret.mjs exec-npm --output-file "$log_file" -- pnpm publish --filter "${pkg}" --access public --tag "${TAG}" --no-git-checks; then
               :
-            elif grep -qE "cannot publish over|previously published|already exists" publish.log; then
+            elif [[ -f "$log_file" ]] && grep -qE "cannot publish over|previously published|already exists" "$log_file"; then
               echo "  ${pkg}@${VERSION} already on npm — skipping publish"
             else
               exit 1
